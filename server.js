@@ -9,12 +9,34 @@ const MORE={easy:['A balloon','A hungry frog','A crown','A kite','A pizza slice'
 normal:['A bear riding a scooter','An owl reading in bed','A pirate parrot','A cow on the moon','A mouse lifting weights','A duck with an umbrella','A crab taking a selfie','A sloth running late'],
 hard:['A jellyfish giving a speech','A knight made of spaghetti','A mermaid in a traffic jam','A kangaroo delivering mail','A cloud going to school','A vampire sunbathing','A turtle with a jet engine','A banana detective']};
 for(const k in MORE)PROMPTS[k].push(...MORE[k]);
+/*P*/
+const WHO='dog,cat,octopus,dinosaur,elephant,penguin,dragon,robot,fish,giraffe,frog,camel,shark,lion,owl,snail,whale,monkey,rabbit,crocodile,turtle,cow,duck,bear,wizard,pirate,astronaut,chef,ghost,alien,knight,mermaid,cactus,banana,teapot,snowman,pizza slice,toaster,cloud,volcano'.split(',');
+const DOES='playing basketball,working as a doctor,flying an airplane,dancing ballet,riding a bicycle,cooking pizza,running a restaurant,baking a cake,fighting a fire,playing drums,painting a portrait,surfing a wave,driving a bus,getting a haircut,selling lemonade,taking a selfie,lifting weights,delivering mail,fishing,skateboarding,having a tea party,playing football,teaching a class,washing a car,planting a garden,singing in a band,doing magic,building a sandcastle,walking a pet,reading in bed,going shopping,playing chess,flying a kite,ice skating,fixing a robot,conducting an orchestra,climbing a mountain,opening a huge present,juggling,camping'.split(',');
+const WHERE='on the moon,underwater,inside a spaceship,in the desert,on a tiny island,in a traffic jam,on top of a skyscraper,inside a volcano,in a snowstorm,at a wedding,in a haunted house,on a cloud'.split(',');
+const WITH='with a hat,with sunglasses,holding a balloon,wearing boots,with butterfly wings,with a crown,in a box,with an umbrella,eating ice cream,with a giant bow,in a car,with a flower,with a backpack,sleeping,under a rainbow'.split(',');
+const SAME={pilot:'fly',piloting:'fly',flying:'fly',plane:'airplane',aircraft:'airplane',controlling:'fly',puppy:'dog',kitten:'cat',bike:'bicycle',ballet:'dance',dancing:'dance',performing:'dance',making:'cook',cooking:'cook',baking:'cook'};
+const words=t=>new Set(t.toLowerCase().match(/[a-z]+/g).filter(w=>!['a','an','the','is','as','to','of','in','on','with','working','trying'].includes(w)).map(w=>SAME[w]||w));
+const similar=(a,b)=>{const x=words(a),y=words(b),n=[...x].filter(w=>y.has(w)).length;return n/(x.size+y.size-n)>=.5};
+const FILE=__dirname+'/history.json';let history=[];try{history=JSON.parse(fs.readFileSync(FILE))}catch{}
+const any=a=>a[crypto.randomInt(a.length)],an=w=>(/^[aeiou]/.test(w)?'An ':'A ')+w;
+function pick(level,used,seen){
+ const recent=[...used,...seen,...history.slice(-150).map(h=>h.p)];
+ const last=used.length?used[used.length-1]:'';
+ let p;for(let i=0;i<300;i++){
+  const w=any(WHO);
+  p=crypto.randomInt(4)===0?any(PROMPTS[level]):level==='easy'?an(w)+' '+any(WITH):an(w)+' '+any(DOES)+(level==='hard'?' '+any(WHERE):'');
+  if(used.includes(p))continue;
+  if(i<200&&(recent.some(r=>similar(p,r))||WHO.some(x=>p.includes(x)&&last.includes(x))))continue;
+  break}
+ return p}
+function record(p,room,players){history.push({p,at:Date.now(),room,players});history=history.slice(-1000);fs.writeFile(FILE,JSON.stringify(history),()=>{})}
+/*E*/
 const rooms=new Map(),page=__dirname+'/index.html';
 const server=http.createServer((q,r)=>{r.writeHead(200,{'content-type':'text/html; charset=utf-8'});fs.createReadStream(page).pipe(r)});
 const send=(ws,m)=>ws&&ws.readyState===1&&ws.send(JSON.stringify(m));
 const all=(R,m,not)=>R.players.forEach(p=>p.ws!==not&&send(p.ws,m));
-function state(R){R.players.forEach(p=>send(p.ws,{t:'state',code:R.code,you:p.id,token:p.token,host:R.host,phase:R.phase,award:R.award,results:['results','final'].includes(R.phase)?R.results:null,difficulty:R.difficulty,prompt:R.prompt,order:R.order,turn:R.turn,left:Math.max(0,R.ends-Date.now()),
-players:R.players.map(x=>({id:x.id,name:x.name,color:x.color,ready:x.ready,online:!!x.ws,score:x.score||0,voted:!!(R.votes&&R.votes[x.id])}))}))}
+function state(R){R.players.forEach(p=>send(p.ws,{t:'state',code:R.code,you:p.id,token:p.token,host:R.host,phase:R.phase,theme:R.theme,award:R.award,results:['results','final'].includes(R.phase)?R.results:null,difficulty:R.difficulty,prompt:R.prompt,order:R.order,turn:R.turn,left:Math.max(0,R.ends-Date.now()),
+players:R.players.map(x=>({id:x.id,name:x.name,color:x.color,ready:x.ready,online:!!x.ws,av:x.av,score:x.score||0,voted:!!(R.votes&&R.votes[x.id])}))}))}
 const later=(R,s,fn)=>{clearTimeout(R.timer);R.ends=Date.now()+s*1000*SCALE;R.timer=setTimeout(fn,s*1000*SCALE)};
 function turn(R,i){
  while(i<R.order.length&&!R.players.find(p=>p.id===R.order[i]).ws)i++;
@@ -34,15 +56,13 @@ const check=R=>{const v=R.players.filter(p=>p.ws&&R.order.includes(p.id));if(R.p
 function start(R){
  R.order=R.players.filter(p=>p.ws).map(p=>p.id);
  for(let i=R.order.length-1;i>0;i--){const j=crypto.randomInt(i+1);[R.order[i],R.order[j]]=[R.order[j],R.order[i]]}
- const list=PROMPTS[R.difficulty];let free=list.filter(x=>!R.used.has(x));
- if(!free.length){list.forEach(x=>R.used.delete(x));free=list}
- R.prompt=free[crypto.randomInt(free.length)];R.used.add(R.prompt);
+ R.prompt=pick(R.difficulty,[...R.used],R.players.flatMap(p=>p.seen||[]));R.used.add(R.prompt);record(R.prompt,R.code,R.players.map(p=>p.name));
  R.strokes=[];R.turn=0;R.phase='intro';all(R,{t:'canvas',strokes:[]});later(R,4,()=>turn(R,0));state(R);
 }
 new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
  let R,P;ws.alive=true;ws.on('pong',()=>ws.alive=true);
  const err=text=>send(ws,{t:'error',text});
- const attach=()=>{P.ws=ws;state(R);send(ws,{t:'canvas',strokes:R.strokes})};
+ const attach=()=>{P.ws=ws;state(R);send(ws,{t:'canvas',strokes:R.strokes});send(ws,{t:'log',chat:R.chat})};
  ws.on('message',raw=>{let m;try{m=JSON.parse(raw);handle(m)}catch{err('That request did not work.')}});
  function handle(m){
   if(m.t==='peek'){const r=rooms.get(m.code);return send(ws,{t:'taken',colors:r?r.players.map(p=>p.color):[]})}
@@ -53,19 +73,26 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
    if(!name)return err('Enter a nickname.');
    if(!COLORS.includes(m.color))return err('Pick a color.');
    if(m.t==='create'){let code;do{code=Array.from({length:5},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[crypto.randomInt(32)]).join('')}while(rooms.has(code));
-    r={code,players:[],host:null,phase:'lobby',difficulty:TIME[m.difficulty]?m.difficulty:'normal',order:[],turn:0,strokes:[],used:new Set(),ends:0,seen:Date.now()};rooms.set(code,r)}
+    r={code,players:[],host:null,phase:'lobby',difficulty:TIME[m.difficulty]?m.difficulty:'normal',order:[],turn:0,strokes:[],used:new Set(),theme:0,chat:[],mid:0,ends:0,seen:Date.now()};rooms.set(code,r)}
    if(!r)return err('No room with that code. Check it and try again.');
    if(r.phase!=='lobby')return err('That game already started. Join when it returns to the lobby.');
    if(r.players.length>=7)return err('That room is full (7/7).');
    if(r.players.some(p=>p.name.toLowerCase()===name.toLowerCase()))return err('That nickname is taken.');
    if(r.players.some(p=>p.color===m.color))return err('That color is taken. Pick another.');
-   R=r;P={id:crypto.randomUUID(),token:crypto.randomUUID(),name,color:m.color,ready:false};
+   R=r;P={id:crypto.randomUUID(),token:crypto.randomUUID(),name,color:m.color,ready:false,av:/^[0-5]{3}$/.test(m.av)?m.av:'000',said:[],seen:(Array.isArray(m.seen)?m.seen:[]).filter(x=>typeof x==='string').slice(-60).map(x=>x.slice(0,100))};
    R.players.push(P);R.host=R.host||P.id;return attach();
   }
   if(m.t==='rejoin'){const r=rooms.get(m.code),p=r&&r.players.find(x=>x.token===m.token);if(!p)return send(ws,{t:'gone'});R=r;P=p;if(p.ws&&p.ws!==ws)p.ws.close();return attach()}
   if(!P)return;
+  if(m.t==='say'){
+   const now=Date.now();P.said=P.said.filter(t=>now-t<5000);if(P.said.length>=5)return err('Slow down a little.');
+   const k=Number.isInteger(m.sticker)&&m.sticker>=0&&m.sticker<12?m.sticker:null,text=k===null?String(m.text||'').trim().slice(0,200):'';
+   if(k===null&&!text)return;P.said.push(now);const c={id:++R.mid,by:P.id,name:P.name,color:P.color,av:P.av,text,sticker:k,at:now};
+   R.chat.push(c);R.chat=R.chat.slice(-60);return all(R,{t:'msg',c})}
+  if(m.t==='avatar'){if(/^[0-5]{3}$/.test(m.v)){P.av=m.v;state(R)}return}
   const host=P.id===R.host,mine=R.phase==='draw'&&R.order[R.turn]===P.id;
   if(m.t==='ready'&&R.phase==='lobby'){P.ready=!P.ready;state(R)}
+  else if(m.t==='theme'&&host&&R.phase==='lobby'&&Number.isInteger(m.v)&&m.v>=0&&m.v<6){R.theme=m.v;state(R)}
   else if(m.t==='difficulty'&&host&&R.phase==='lobby'&&TIME[m.value]){R.difficulty=m.value;state(R)}
   else if(m.t==='start'&&host&&R.phase==='lobby'){
    const on=R.players.filter(p=>p.ws);
