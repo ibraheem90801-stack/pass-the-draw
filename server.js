@@ -73,7 +73,7 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
    if(!name)return err('Enter a nickname.');
    if(!COLORS.includes(m.color))return err('Pick a color.');
    if(m.t==='create'){let code;do{code=Array.from({length:5},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[crypto.randomInt(32)]).join('')}while(rooms.has(code));
-    r={code,players:[],host:null,phase:'lobby',difficulty:TIME[m.difficulty]?m.difficulty:'normal',order:[],turn:0,strokes:[],used:new Set(),theme:0,chat:[],mid:0,ends:0,seen:Date.now()};rooms.set(code,r)}
+    r={code,players:[],host:null,phase:'lobby',difficulty:TIME[m.difficulty]?m.difficulty:'normal',order:[],turn:0,strokes:[],used:new Set(),theme:0,rid:crypto.randomUUID(),chat:[],mid:0,ends:0,seen:Date.now()};rooms.set(code,r)}
    if(!r)return err('No room with that code. Check it and try again.');
    if(r.phase!=='lobby')return err('That game already started. Join when it returns to the lobby.');
    if(r.players.length>=7)return err('That room is full (7/7).');
@@ -84,6 +84,12 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
   }
   if(m.t==='rejoin'){const r=rooms.get(m.code),p=r&&r.players.find(x=>x.token===m.token);if(!p)return send(ws,{t:'gone'});R=r;P=p;if(p.ws&&p.ws!==ws)p.ws.close();return attach()}
   if(!P)return;
+  if(m.t==='voice'){
+   const{LIVEKIT_URL:url,LIVEKIT_API_KEY:key,LIVEKIT_API_SECRET:secret}=process.env;
+   if(!url||!key||!secret)return send(ws,{t:'voice',off:true});
+   const b=o=>Buffer.from(JSON.stringify(o)).toString('base64url'),now=Math.floor(Date.now()/1000);
+   const body=b({alg:'HS256',typ:'JWT'})+'.'+b({iss:key.trim(),sub:P.id,name:P.name,nbf:now-30,exp:now+600,video:{room:'ptd-'+R.rid,roomJoin:true,canPublish:true,canSubscribe:true,canPublishData:false,canPublishSources:['microphone']}});
+   return send(ws,{t:'voice',url:url.trim(),token:body+'.'+crypto.createHmac('sha256',secret.trim()).update(body).digest('base64url')})}
   if(m.t==='say'){
    const now=Date.now();P.said=P.said.filter(t=>now-t<5000);if(P.said.length>=5)return err('Slow down a little.');
    const k=Number.isInteger(m.sticker)&&m.sticker>=0&&m.sticker<12?m.sticker:null,text=k===null?String(m.text||'').trim().slice(0,200):'';
