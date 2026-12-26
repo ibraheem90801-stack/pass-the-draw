@@ -5,12 +5,16 @@ const PROMPTS={
 easy:['A happy sun','A cat in a hat','A house on a hill','A fish in a bowl','A snowman','A birthday cake','A rocket','A smiling tree','A turtle','An ice cream tower','A sailboat','A sleepy moon'],
 normal:['A dog with wings','An elephant in a hot-air balloon','A cat working as a firefighter','A robot cooking pizza','A dinosaur riding a bicycle','A penguin at the beach','A giraffe on a skateboard','A shark at the dentist','A camel selling lemonade','A frog playing drums','A lion getting a haircut','A monster having a tea party'],
 hard:['An octopus playing basketball','A dinosaur working as a doctor','A cat flying an airplane','A robot dancing ballet','A fish living in the desert','An elephant wearing a spacesuit','Half crocodile, half toaster','A snail winning a car race','A cactus giving a hug','A volcano with a cold','A ghost afraid of the dark','A whale stuck in an elevator','A dragon working as a barista','An upside-down city']};
+const MORE={easy:['A balloon','A hungry frog','A crown','A kite','A pizza slice','A ladybug','A campfire','A teapot'],
+normal:['A bear riding a scooter','An owl reading in bed','A pirate parrot','A cow on the moon','A mouse lifting weights','A duck with an umbrella','A crab taking a selfie','A sloth running late'],
+hard:['A jellyfish giving a speech','A knight made of spaghetti','A mermaid in a traffic jam','A kangaroo delivering mail','A cloud going to school','A vampire sunbathing','A turtle with a jet engine','A banana detective']};
+for(const k in MORE)PROMPTS[k].push(...MORE[k]);
 const rooms=new Map(),page=__dirname+'/index.html';
 const server=http.createServer((q,r)=>{r.writeHead(200,{'content-type':'text/html; charset=utf-8'});fs.createReadStream(page).pipe(r)});
 const send=(ws,m)=>ws&&ws.readyState===1&&ws.send(JSON.stringify(m));
 const all=(R,m,not)=>R.players.forEach(p=>p.ws!==not&&send(p.ws,m));
-function state(R){R.players.forEach(p=>send(p.ws,{t:'state',code:R.code,you:p.id,token:p.token,host:R.host,phase:R.phase,difficulty:R.difficulty,prompt:R.prompt,order:R.order,turn:R.turn,left:Math.max(0,R.ends-Date.now()),
-players:R.players.map(x=>({id:x.id,name:x.name,color:x.color,ready:x.ready,online:!!x.ws}))}))}
+function state(R){R.players.forEach(p=>send(p.ws,{t:'state',code:R.code,you:p.id,token:p.token,host:R.host,phase:R.phase,award:R.award,results:['results','final'].includes(R.phase)?R.results:null,difficulty:R.difficulty,prompt:R.prompt,order:R.order,turn:R.turn,left:Math.max(0,R.ends-Date.now()),
+players:R.players.map(x=>({id:x.id,name:x.name,color:x.color,ready:x.ready,online:!!x.ws,score:x.score||0,voted:!!(R.votes&&R.votes[x.id])}))}))}
 const later=(R,s,fn)=>{clearTimeout(R.timer);R.ends=Date.now()+s*1000*SCALE;R.timer=setTimeout(fn,s*1000*SCALE)};
 function turn(R,i){
  while(i<R.order.length&&!R.players.find(p=>p.id===R.order[i]).ws)i++;
@@ -18,6 +22,15 @@ function turn(R,i){
  if(i>=R.order.length){R.phase='done';R.ends=0;return state(R)}
  R.phase='draw';R.started=Date.now();later(R,TIME[R.difficulty],()=>turn(R,i+1));state(R);
 }
+function ballot(R,i){
+ clearTimeout(R.timer);R.votes={};R.award=i;
+ if(i>3){R.phase='results';R.ends=0;R.results.forEach(r=>r.winners.forEach(id=>{const p=R.players.find(x=>x.id===id);if(p)p.score=(p.score||0)+r.points}));return state(R)}
+ R.phase='vote';later(R,30,()=>count(R));state(R)}
+function count(R){
+ const n={};Object.values(R.votes).forEach(id=>n[id]=(n[id]||0)+1);
+ const top=Math.max(0,...Object.values(n)),winners=top?Object.keys(n).filter(id=>n[id]===top):[];
+ R.results.push({winners,votes:top,points:winners.length?3/winners.length:0});ballot(R,R.award+1)}
+const check=R=>{const v=R.players.filter(p=>p.ws&&R.order.includes(p.id));if(R.phase==='vote'&&v.length&&v.every(p=>R.votes[p.id]))count(R);else state(R)};
 function start(R){
  R.order=R.players.filter(p=>p.ws).map(p=>p.id);
  for(let i=R.order.length-1;i>0;i--){const j=crypto.randomInt(i+1);[R.order[i],R.order[j]]=[R.order[j],R.order[i]]}
@@ -59,7 +72,10 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
    if(on.length<2)return err('You need at least 2 players.');
    if(on.some(p=>p.id!==R.host&&!p.ready))return err('Waiting for everyone to be ready.');
    start(R)}
-  else if(m.t==='again'&&host&&R.phase==='done'){R.phase='lobby';R.players=R.players.filter(p=>p.ws);R.players.forEach(p=>p.ready=false);state(R)}
+  else if(m.t==='poll'&&host&&R.phase==='done'){R.results=[];ballot(R,0)}
+  else if(m.t==='pick'&&R.phase==='vote'&&m.award===R.award&&R.order.includes(P.id)&&R.order.includes(m.id)&&m.id!==P.id&&!R.votes[P.id]){R.votes[P.id]=m.id;check(R)}
+  else if(m.t==='final'&&host&&R.phase==='results'){R.phase='final';state(R)}
+  else if((m.t==='again'&&R.phase==='results'||m.t==='reset'&&R.phase==='final')&&host){R.phase='lobby';if(m.t==='reset')R.players.forEach(p=>p.score=0);R.players=R.players.filter(p=>p.ws||p.score);R.players.forEach(p=>p.ready=false);state(R)}
   else if(m.t==='draw'&&mine&&Date.now()<R.ends){
    const pts=(m.pts||[]).slice(0,100).filter(p=>Array.isArray(p)&&p.length===2&&p.every(n=>Number.isFinite(n)&&n>=0&&n<=1000));
    if(!pts.length||typeof m.id!=='string')return;
@@ -73,7 +89,7 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
  }
  ws.on('close',()=>{if(!P||P.ws!==ws)return;P.ws=null;
   if(R.host===P.id){const n=R.players.find(p=>p.ws);if(n)R.host=n.id}
-  state(R)});
+  check(R)});
 });
 setInterval(()=>rooms.forEach((R,c)=>{if(R.players.some(p=>p.ws)){R.seen=Date.now();R.players.forEach(p=>{const w=p.ws;if(!w)return;if(!w.alive)return w.terminate();w.alive=false;w.ping()})}else if(Date.now()-R.seen>6e5){clearTimeout(R.timer);rooms.delete(c)}}),10000);
 server.listen(process.env.PORT||3000,()=>console.log('PASS THE DRAW on http://localhost:'+(process.env.PORT||3000)));
