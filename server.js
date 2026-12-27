@@ -31,7 +31,7 @@ function pick(level,used,seen){
  return p}
 function record(p,room,players){history.push({p,at:Date.now(),room,players});history=history.slice(-1000);fs.writeFile(FILE,JSON.stringify(history),()=>{})}
 /*E*/
-const PTS={vote:100,escape:150,guess:200},ITIME={easy:20,normal:15,hard:10};
+const AWARD=[2,1,-1],PTS={vote:3,survive:1,guess:1},ITIME={easy:20,normal:15,hard:10};
 // word | three lookalike answers | missions that never name the word
 const WORDS=`Giraffe|Zebra,Horse,Camel|a very long neck;a small head with two tiny horns;four thin legs;patches all over the coat;a thin tail with a tuft;a tall tree with leaves at head height
 Elephant|Rhino,Hippo,Mammoth|a huge floppy ear;a long bendy nose;two curved tusks;thick round feet;a big heavy back;a splash of water in the air
@@ -62,15 +62,17 @@ function judge(R){
  const n={};Object.values(R.votes).forEach(i=>n[i]=(n[i]||0)+1);const id=R.imp.id,mine=n[id]||0;
  const caught=mine>0&&Object.keys(n).every(k=>k===id||n[k]<mine);
  Object.entries(R.votes).forEach(([v,t])=>{if(t===id)add(R,v,PTS.vote)});
- R.reveal={id,word:R.imp.word,caught,right:null,votes:n};
- if(!caught){add(R,id,PTS.escape);return finish(R)}
- R.phase='guess';R.options=mix([R.imp.word,...R.imp.decoys]);later(R,20,()=>finish(R));state(R)}
+ const survived=R.order.filter(x=>x!==id&&R.votes[x]!==id).length;add(R,id,PTS.survive*survived);
+ R.reveal={id,word:R.imp.word,caught,right:null,votes:n,survived};
+ if(!caught)return finish(R);
+ R.options=choices(R.imp);R.ackd=false;R.phase='guess';later(R,30,()=>finish(R));state(R)}
+function choices(imp){const o=new Set([imp.word,...(imp.decoys||[])].filter(Boolean));for(const x of mix(WORDS)){if(o.size>=4)break;o.add(x.w)}return mix([...o].slice(0,4))}
 function finish(R){clearTimeout(R.timer);R.phase='reveal';R.ends=0;state(R)}
 const rooms=new Map(),page=__dirname+'/index.html';
 const server=http.createServer((q,r)=>{r.writeHead(200,{'content-type':'text/html; charset=utf-8'});fs.createReadStream(page).pipe(r)});
 const send=(ws,m)=>ws&&ws.readyState===1&&ws.send(JSON.stringify(m));
 const all=(R,m,not)=>R.players.forEach(p=>p.ws!==not&&send(p.ws,m));
-function state(R){R.players.forEach(p=>send(p.ws,{t:'state',code:R.code,you:p.id,token:p.token,host:R.host,phase:R.phase,theme:R.theme,award:R.award,results:['results','final'].includes(R.phase)?R.results:null,difficulty:R.difficulty,prompt:R.prompt,mode:R.mode,secret:secretFor(R,p),reveal:['reveal','final'].includes(R.phase)?R.reveal:R.phase==='guess'?{id:R.reveal.id,votes:R.reveal.votes}:null,okd:R.ok?[...R.ok]:[],hostGone:R.players.some(x=>x.id===R.host&&!x.ws&&Date.now()-x.left>=180000*SCALE),options:R.phase==='guess'&&p.id===R.imp.id?R.options:null,order:R.order,turn:R.turn,left:Math.max(0,R.ends-Date.now()),
+function state(R,only){(only?[only]:R.players).forEach(p=>send(p.ws,{t:'state',code:R.code,you:p.id,token:p.token,host:R.host,phase:R.phase,theme:R.theme,award:R.award,results:['results','final'].includes(R.phase)?R.results:null,difficulty:R.difficulty,prompt:R.prompt,ackd:!!R.ackd,mode:R.mode,secret:secretFor(R,p),reveal:['reveal','final'].includes(R.phase)?R.reveal:R.phase==='guess'?{id:R.reveal.id,votes:R.reveal.votes}:null,okd:R.ok?[...R.ok]:[],hostGone:R.players.some(x=>x.id===R.host&&!x.ws&&Date.now()-x.left>=180000*SCALE),options:R.phase==='guess'&&p.id===R.imp.id?R.options:null,order:R.order,turn:R.turn,left:Math.max(0,R.ends-Date.now()),
 players:R.players.map(x=>({id:x.id,name:x.name,color:x.color,ready:x.ready,online:!!x.ws,av:x.av,score:x.score||0,voted:!!(R.votes&&R.votes[x.id])}))}))}
 const later=(R,s,fn)=>{clearTimeout(R.timer);R.ends=Date.now()+s*1000*SCALE;R.timer=setTimeout(fn,s*1000*SCALE)};
 function turn(R,i){
@@ -81,12 +83,12 @@ function turn(R,i){
 }
 function ballot(R,i){
  clearTimeout(R.timer);R.votes={};R.award=i;
- if(i>3){R.phase='results';R.ends=0;R.results.forEach(r=>r.winners.forEach(id=>{const p=R.players.find(x=>x.id===id);if(p)p.score=(p.score||0)+r.points}));return state(R)}
+ if(i>2){R.phase='results';R.ends=0;R.results.forEach(r=>r.winners.forEach(id=>{const p=R.players.find(x=>x.id===id);if(p)p.score=(p.score||0)+r.points}));return state(R)}
  R.phase='vote';later(R,30,()=>count(R));state(R)}
 function count(R){
  const n={};Object.values(R.votes).forEach(id=>n[id]=(n[id]||0)+1);
- const top=Math.max(0,...Object.values(n)),winners=top?Object.keys(n).filter(id=>n[id]===top):[];
- R.results.push({winners,votes:top,points:winners.length?3/winners.length:0});ballot(R,R.award+1)}
+ const top=Math.max(0,...Object.values(n)),lead=Object.keys(n).filter(id=>n[id]===top),tie=lead.length>1,winners=lead.length===1?lead:[];
+ R.results.push({winners,tie,votes:top,points:winners.length?AWARD[R.award]:0});ballot(R,R.award+1)}
 const check=R=>{if(R.phase==='accuse'){const v=R.players.filter(p=>p.ws&&R.order.includes(p.id));if(v.length&&v.every(p=>R.votes[p.id]))return judge(R)}const v=R.players.filter(p=>p.ws&&R.order.includes(p.id));if(R.phase==='vote'&&v.length&&v.every(p=>R.votes[p.id]))count(R);else state(R)};
 function gate(R){
  if(R.phase!=='intro')return;
@@ -146,6 +148,9 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
   else if(m.t==='ok'&&R.phase==='intro'&&R.order.includes(P.id)){R.ok.add(P.id);gate(R)}
   else if(m.t==='give'&&host&&R.players.some(p=>p.id===m.id&&p.ws)){R.host=m.id;state(R)}
   else if(m.t==='claim'&&R.players.some(x=>x.id===R.host&&!x.ws&&Date.now()-x.left>=180000*SCALE)){R.host=P.id;state(R)}
+  else if(m.t==='sync')state(R,P);
+  else if(m.t==='done'&&mine&&R.mode==='imposter'&&m.turn===R.turn)turn(R,R.turn+1);
+  else if(m.t==='seen'&&R.phase==='guess'&&P.id===R.imp.id&&!R.ackd){R.ackd=true;later(R,20,()=>finish(R));state(R)}
   else if(m.t==='difficulty'&&host&&R.phase==='lobby'&&TIME[m.value]){R.difficulty=m.value;state(R)}
   else if(m.t==='start'&&host&&R.phase==='lobby'){
    const on=R.players.filter(p=>p.ws);
