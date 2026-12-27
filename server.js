@@ -80,9 +80,29 @@ async function refill(l){const key=process.env.ANTHROPIC_API_KEY;if(!key||busy[l
   const text=(await r.json()).content.map(c=>c.text||'').join('\n');
   for(const p of text.split('\n').map(x=>x.replace(/^[-*\d.) ]+/,'').trim()))if(p.length>7&&p.length<81&&!p.endsWith(':')&&![...history.slice(-300).map(h=>h.p),...AI[l]].some(q=>similar(p,q)))AI[l].push(p);
  }catch(e){console.log('AI prompts unavailable:',e.message)}busy[l]=false}
+/*L*/
+// hand-written prompts: mode|difficulty|category|prompts. Add lines or items here to grow the library.
+const LIB=`n|easy|Animals|A frog wearing a crown;A penguin with a suitcase;A cow on a swing;A snail with a jetpack;An owl drinking coffee;A pig in rain boots;A sheep getting a tan;A crab holding balloons;A sloth alarm clock;A duck with a mustache
+n|easy|Food|An angry tomato;A melting popsicle crying;A burger taking a nap;A carrot lifting weights;A shy watermelon;A donut wearing glasses;An egg afraid of a pan;A lemon making a sour face;A sandwich in pyjamas;Popcorn escaping the bag
+n|easy|Objects|A sleepy lamp;A sock looking for its twin;A dancing kettle;A nervous balloon near a cactus;A clock running late;An umbrella in the bath;A chair with tired legs;A phone begging for battery;A haunted washing machine;A pencil with a haircut
+n|normal|Funny situations|A penguin robbing a bank;A cat giving a presidential speech;A man arguing with his fridge;A police officer chasing a flying chicken;A baby teaching a professor;A millionaire sleeping in a supermarket;A king afraid of butterflies;A lifeguard who cannot swim;A dentist scared of teeth;A wedding interrupted by goats;A chef serving a single pea;A waiter skating with soup;A barber for a very hairy monster;A selfie with an unimpressed camel;A judge judging a sandcastle;A clown at a serious meeting
+n|normal|Jobs|A shark driving a taxi;A crocodile working as a dentist;A giraffe as a window cleaner;An octopus directing traffic;A bear running a flower shop;A ghost at a job interview;A dragon working as a candle maker;A kangaroo delivering parcels;A vampire working at a blood donation desk;A mummy selling bandages
+n|normal|Strange mixes|A banana fighting a giant strawberry;A chicken in a racing car;A camel exploring space;A fish walking its pet human;A cactus at a balloon party;A robot with stage fright;A yeti at the beach;A mermaid learning to ski;A skeleton eating spaghetti;A turtle winning a sprint
+n|hard|Impossible places|A city where everyone walks upside down;A nightclub for aliens under a manhole;A luxury hotel inside a whale;A school on the back of a turtle;A library where books fly away;A farm that grows furniture;An airport for dragons;A supermarket on the moon;A village inside a teapot;A highway made of noodles
+n|hard|Wild ideas|A superhero whose power is causing sneezes;A restaurant where the food is alive;A world where pets keep humans;A machine that folds clouds;A car that thinks it is a submarine;A mirror that shows yesterday;A volcano holding in a sneeze;A statue sneaking out for lunch;A thief stealing the sunset;A tree that collects phones
+p|easy|Animals|A king riding a giant flamingo;A rich cat buying an island;A gorilla in a sports car;A dog scoring a penalty;A hamster lifting a car;A parrot reading the news;A panda stuck in a slide;A horse taking a bubble bath;A rabbit magician losing his hat;A whale using a tiny umbrella
+p|easy|Silly moments|A giant baby stomping a tiny city;A superhero stuck in an elevator;A grandma winning an arm wrestle;A man chasing his runaway toupee;A birthday cake blowing out a person;A snowman sunbathing;A boy vacuuming the beach;A girl walking a pet cloud;A dad asleep in a shopping cart;A queen on a skateboard
+p|normal|Characters|A zombie catching the wedding bouquet;A wizard flipping burgers;A pirate opening a beauty salon;A detective hunting a missing pizza;An alien ordering at a restaurant;A singer performing for penguins;A dinosaur failing its driving test;A ninja caught by a squeaky floor;A knight afraid of a duckling;An astronaut who locked himself out;A cowboy riding a vacuum cleaner;A viking doing yoga;A genie granting wishes to a goldfish;A vampire at a garlic festival;A robot on a first date;A mermaid running a marathon
+p|normal|Activities|A football player wrestling an octopus;A businessman negotiating with a dog;A shark applying sunscreen;A magician sawing a sandwich;A chef juggling live lobsters;A monkey conducting an orchestra;A bride parachuting into her wedding;A ghost bowling with pumpkins;A sumo wrestler doing ballet;A farmer interviewing a scarecrow
+p|hard|Stories|A time traveller explaining wifi to a caveman;A penguin lawyer defending a stolen fish;An octopus babysitting eight crying babies;A tourist haggling with a sphinx;A mayor cutting a ribbon that fights back;A sleepwalker leading a parade of cats;A dragon returning a faulty toaster;A spy hiding inside a birthday cake;A scientist who shrank his boss;A lion attending anger management`.split('\n').flatMap(l=>{const[m,d,c,list]=l.split('|');return list.split(';').map(p=>({m,d,c,p}))});
+const PAL=[...COLORS,'#111111','#8d5524','#9aa0a6','#38bdf8'];
+function curated(R,seen){const m=R.mode==='pass'?'p':'n';let a=LIB.filter(x=>x.m===m&&x.d===R.difficulty&&!R.used.has(x.p));
+ if(!a.length)return;const unseen=a.filter(x=>!seen.includes(x.p));if(unseen.length)a=unseen;
+ const c=any([...new Set(a.map(x=>x.c))]);return any(a.filter(x=>x.c===c)).p}
+/*E2*/
 function fresh(R){const l=R.difficulty,q=AI[l],seen=[...R.used,...R.players.flatMap(p=>p.seen||[])];let p;
  while(q.length&&!p){const x=q.shift();if(!seen.some(y=>similar(x,y)))p=x}
- p=p||pick(l,[...R.used],seen);R.used.add(p);record(p,R.code,R.players.map(x=>x.name));refill(l);return p}
+ p=p||curated(R,seen)||pick(l,[...R.used],seen);R.used.add(p);record(p,R.code,R.players.map(x=>x.name));refill(l);return p}
 function passTurn(R,i){
  while(i<R.order.length&&!R.players.find(p=>p.id===R.order[i]).ws)i++;
  R.turn=i;if(i>=R.order.length){clearTimeout(R.timer);R.phase='chain';R.ends=0;return state(R)}
@@ -128,7 +148,7 @@ function start(R){
  if(R.mode==='imposter')setup(R);else if(R.mode==='pass'){R.phrase=fresh(R);R.chain=[];R.prompt=''}else R.prompt=fresh(R);
  R.strokes=[];R.turn=0;R.phase='intro';all(R,{t:'canvas',strokes:[]});clearTimeout(R.timer);R.ok=new Set();R.ends=0;state(R);
 }
-new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
+new WebSocketServer({server,maxPayload:65536}).on('connection',ws=>{
  let R,P;ws.alive=true;ws.on('pong',()=>ws.alive=true);
  const err=text=>send(ws,{t:'error',text});
  const attach=()=>{P.ws=ws;state(R);send(ws,{t:'canvas',strokes:R.mode==='pass'&&R.order[R.turn]!==P.id?[]:R.strokes});send(ws,{t:'log',chat:R.chat})};
@@ -148,7 +168,7 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
    if(r.players.length>=7)return err('That room is full (7/7).');
    if(r.players.some(p=>p.name.toLowerCase()===name.toLowerCase()))return err('That nickname is taken.');
    if(r.players.some(p=>p.color===m.color))return err('That color is taken. Pick another.');
-   refill(r.difficulty);R=r;P={id:crypto.randomUUID(),token:crypto.randomUUID(),name,color:m.color,ready:false,av:/^[0-9]{3,5}$/.test(m.av)?m.av:'000',said:[],seen:(Array.isArray(m.seen)?m.seen:[]).filter(x=>typeof x==='string').slice(-60).map(x=>x.slice(0,100))};
+   refill(r.difficulty);R=r;P={id:crypto.randomUUID(),token:crypto.randomUUID(),name,color:m.color,ready:false,av:/^[0-9]{3,5}$/.test(m.av)?m.av:'000',said:[],seen:(Array.isArray(m.seen)?m.seen:[]).filter(x=>typeof x==='string').slice(-400).map(x=>x.slice(0,100))};
    R.players.push(P);R.host=R.host||P.id;return attach();
   }
   if(m.t==='rejoin'){const r=rooms.get(m.code),p=r&&r.players.find(x=>x.token===m.token);if(!p)return send(ws,{t:'gone'});R=r;P=p;if(p.ws&&p.ws!==ws)p.ws.close();return attach()}
@@ -196,7 +216,7 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
    if(!pts.length||typeof m.id!=='string')return;
    let s=R.strokes.find(x=>x.id===m.id);
    if(s&&s.by!==P.id)return;
-   if(!s){if(R.strokes.length>=1500||(R.mode==='pass'&&R.rule==='line'&&R.strokes.length))return;s={id:m.id.slice(0,40),by:P.id,turn:R.turn,color:P.color,size:Math.min(40,Math.max(3,+m.size||8)),pts:[]};R.strokes.push(s)}
+   if(!s){if(R.strokes.length>=1500||(R.mode==='pass'&&R.rule==='line'&&R.strokes.length))return;s={id:m.id.slice(0,40),by:P.id,turn:R.turn,color:R.mode==='pass'&&PAL.includes(m.color)?m.color:P.color,size:Math.min(40,Math.max(3,+m.size||8)),pts:[]};R.strokes.push(s)}
    const t=Date.now()-R.started,add=pts.map(p=>[p[0],p[1],t]);
    if(s.pts.length+add.length>3000)return;
    s.pts.push(...add);R.mode!=='pass'&&all(R,{t:'draw',s:{...s,pts:add}},ws)}

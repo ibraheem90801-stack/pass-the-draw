@@ -36,6 +36,7 @@ input[type=range]{padding:0;border:0;background:none}
 #vwho{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}#vwho button{font-size:13px;padding:6px 10px;border-width:3px;border-color:var(--c)}#vwho .talk{background:#2ee6c5;outline:3px solid #fff}
 .preview{text-align:center}.preview .av{width:110px;height:110px}
 canvas.draw{touch-action:none}
+.pal{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}.pal button{width:40px;height:40px;padding:0}.pal .on{outline:4px solid #fff}
 </style><script async src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.0/dist/livekit-client.umd.js"></script></head><body><main id="app"></main><div id="social" hidden><button data-k="chat">Chat <b id="unread"></b></button><button data-k="stick">Stickers</button></div>
 <div id="vbox" hidden><div class="row"><button data-k="vjoin" id="vjoin">Join voice</button><button data-k="mic" id="mic" hidden></button><button data-k="hear" id="hear" hidden>Tap to hear</button><button data-k="vre">Reconnect voice</button></div><div id="vwho"></div><label id="vvol" hidden>Voice volume <input type="range" id="vol" max="100" value="100" style="width:100%"></label><small id="vnote"></small></div>
 <div id="panel" hidden><div class="row"><b id="ptitle"></b><button data-k="close">Close</button></div><div id="log"></div><div id="compose" class="row"><input id="say" maxlength="200" placeholder="Message" aria-label="Message" enterkeyhint="send"><button data-k="send">Send</button></div><div id="picker"></div></div><div id="float"></div><div id="msg" hidden></div>
@@ -115,7 +116,8 @@ function connect(){
  ws.onclose=()=>{toast('Connection lost. Reconnecting…');setTimeout(connect,1000)};
  ws.onmessage=e=>{heard=Date.now();const m=JSON.parse(e.data);
   if(m.t==='state'){const old=S;S=m;
-   if(m.phase==='intro'&&(!old||old.phase!=='intro'))try{localStorage.ptdSeen=JSON.stringify([...seen(),m.prompt].slice(-60))}catch{}
+   if(m.phase==='chain'&&(!old||old.phase!=='chain'))try{localStorage.ptdSeen=JSON.stringify([...seen(),m.phrase].slice(-400))}catch{}
+   if(m.phase==='intro'&&m.prompt&&(!old||old.phase!=='intro'))try{localStorage.ptdSeen=JSON.stringify([...seen(),m.prompt].slice(-400))}catch{}
    if(m.phase==='draw'&&m.order[m.turn]===m.you&&(!old||old.turn!==m.turn||old.phase!=='draw'))$('panel').hidden=true;ends=performance.now()+m.left;store.set({code:m.code,token:m.token});
    if(!old||old.phase!==m.phase||old.turn!==m.turn){draft='';cs=-1;gallery=false;clearTimeout(auto);cur=null;buf=[];erasing=false;beep(m.phase==='done'?880:520,.25)}else if(m.players.length>old.players.length)beep(700);if(m.phase==='done'&&(!old||old.phase!=='done')){rp.ready=rp.play=false;tx({t:'rejoin',code:m.code,token:m.token})}render()}
   else if(m.t==='canvas'){strokes=m.strokes;if(S&&S.phase==='done'&&!rp.ready)prepare();paint()}
@@ -132,7 +134,7 @@ function prepare(){const n=S.order.length;let at=0;rp.off=[];
  for(let i=0;i<n;i++){rp.off[i]=at;const ts=strokes.filter(s=>s.turn===i).flatMap(s=>s.pts.map(p=>p[2]||0));if(ts.length)at+=Math.max(...ts)+500}
  Object.assign(rp,{t:0,len:at,play:at>0,ready:true})}
 function ink(c,list){const g=c.getContext('2d');g.lineCap=g.lineJoin='round';for(const s of list){g.strokeStyle=s.color;g.lineWidth=s.size;g.beginPath();g.moveTo(s.pts[0][0],s.pts[0][1]);for(const p of s.pts)g.lineTo(p[0],p[1]);g.stroke()}}
-let cs=-1,gallery=false,draft='',auto=0;
+const PAL=[...COLORS,'#111111','#8d5524','#9aa0a6','#38bdf8'];let inkColor='',cs=-1,gallery=false,draft='',auto=0;
 function chainView(host){const items=S.chain,pic=(c,i)=>`<div class="p" style="--c:${c.color}">${face(c.color,c.av)}<b>${esc(c.name)}</b></div>`+(c.type==='text'?`<div class="note big">${esc(c.text)}</div>`:`<canvas class="ch" data-i="${i}" width="1000" height="1000"></canvas>`);
  const start=`<h2>It started as</h2><div class="note big">${esc(S.phrase)}</div>`,ch=S.changed,end=ch?`<h2>It ended as</h2><div class="note big">${esc(ch.final)}</div><h2>${ch.percent}% changed</h2>`:'';
  return (gallery?start+items.map(pic).join('')+end:cs<0?'<h2>The chain is complete!</h2>':cs===0?start:cs<=items.length?`<h2>Step ${cs} of ${items.length}</h2>`+pic(items[cs-1],cs-1):party()+start+end)
@@ -164,7 +166,7 @@ function render(){
    ${editor(me.color,me.av)}
    ${host?S.players.filter(p=>p.id!==S.you&&p.online).map(p=>btn('Make '+esc(p.name)+' host','give:'+p.id,'th')).join(''):S.hostGone?btn('Host left: take over','claim'):''}
    <p>Game mode</p><div class="row">${btn('Classic','mode:classic',S.mode==='classic'?'on':'',host?'':'disabled')}${btn('Imposter (3+)','mode:imposter',S.mode==='imposter'?'on':'',host?'':'disabled')}${btn('Draw & Pass (3+)','mode:pass',S.mode==='pass'?'on':'',host?'':'disabled')}</div>
-   <p>Room theme${host?'':' (host chooses)'}</p><div class="three">${THEMES.map((t,i)=>btn((S.theme===i?'✓ ':'')+t[0],'theme:'+i,'th',`style="background:${t[1]};color:#fff" ${host?'':'disabled'}`)).join('')}</div>
+   ${host?`<p>Room theme</p><div class="three">${THEMES.map((t,i)=>btn((S.theme===i?'✓ ':'')+t[0],'theme:'+i,'th',`style="background:${t[1]};color:#fff"`)).join('')}</div>`:''}
    <div class="row">${['easy','normal','hard'].map((v,i)=>btn(['Easy ','Normal ','Hard '][i]+(S.mode==='pass'?'':(S.mode==='imposter'?[20,15,10]:[10,8,6])[i]+'s'),'d:'+v,S.difficulty===v?'on':'',host?'':'disabled')).join('')}</div>
    ${host?btn('Start game','start','go',S.players.length<2?'disabled':''):btn(me.ready?'Not ready':'I’m ready','ready','go')}${sound()}`;
   else if(S.phase==='intro')h=`<h2>Keep your screen private</h2>${card()}<h2>${esc(ordered[0].name)} starts</h2><h2>${S.okd.length}/${ordered.filter(p=>p.online).length} Ready</h2>
@@ -172,7 +174,7 @@ function render(){
   else if(S.phase==='draw')h=`${card()}
    <div class="row"><h2>${mine?'Your turn, draw!':esc(who.name)+' is drawing'}</h2><div id="time" class="big"></div></div>
    <canvas id="cv" class="${mine?'draw':''}" width="1000" height="1000" style="--c:${who.color}"></canvas>
-   ${mine&&S.mode!=='classic'?btn('✓ Done','done','go'):''}${mine?`<div class="row">${btn('Pen','pen',erasing?'':'on')}${btn('Erase mine','erase',erasing?'on':'')}<input type="range" min="4" max="36" value="${size}" id="size" aria-label="Pen size"></div>`
+   ${mine&&S.mode==='pass'?`<div class="pal">${PAL.map((c,i)=>btn('','ink:'+i,c===(inkColor||me.color)?'on':'',`style="background:${c}" aria-label="Color ${i+1}"`)).join('')}</div>`:''}${mine&&S.mode!=='classic'?btn('✓ Done','done','go'):''}${mine?`<div class="row">${btn('Pen','pen',erasing?'':'on')}${btn('Erase mine','erase',erasing?'on':'')}<input type="range" min="4" max="36" value="${size}" id="size" aria-label="Pen size"></div>`
    :`<p class="big">${S.order[S.turn+1]===S.you?'You’re next. Get ready!':S.turn+1+' of '+S.order.length}</p>`}`;
   else if(S.phase==='done')h=`<div class="note big">${esc(S.prompt)}</div><h2 id="who"></h2><canvas id="cv" width="1000" height="1000"></canvas>
   <input type="range" id="seek" min="0" max="${rp.len}" value="${rp.t}" aria-label="Replay timeline">
@@ -195,12 +197,12 @@ function render(){
  app.innerHTML=h;paint();if(S&&S.phase==='guess'&&S.options&&S.options.length===4&&!S.ackd)tx({t:'seen'});$('social').hidden=$('vbox').hidden=!S;if(S){hush();drawVoice()}else leaveVoice();if(!S)$('panel').hidden=true;document.body.style.backgroundColor=THEMES[S?S.theme:0][1];if(mine_())bind();
 }
 const mine_=()=>S&&S.phase==='draw'&&S.order[S.turn]===S.you;
-function flush(){if(cur&&buf.length){tx({t:'draw',id:cur.id,size:cur.size,pts:buf.splice(0,100)})}}
+function flush(){if(cur&&buf.length){tx({t:'draw',id:cur.id,size:cur.size,color:cur.color,pts:buf.splice(0,100)})}}
 function bind(){const c=$('cv');
  const at=e=>{const r=c.getBoundingClientRect();return[e.clientX-r.left-5,e.clientY-r.top-5].map((v,i)=>Math.max(0,Math.min(1000,Math.round(v*1000/((i?r.height:r.width)-10)))))};
  const rub=p=>{const s=[...strokes].reverse().find(s=>s.by===S.you&&s.pts.some(q=>Math.hypot(q[0]-p[0],q[1]-p[1])<30));if(s){strokes=strokes.filter(x=>x!==s);tx({t:'erase',id:s.id});paint()}};
  c.onpointerdown=e=>{e.preventDefault();if(cur)return;c.setPointerCapture(e.pointerId);const p=at(e);if(erasing)return rub(p);const rule=S.mode==='pass'&&S.secret&&S.secret.rule;if(rule==='line'&&strokes.some(s=>s.by===S.you))return;
-  cur={id:Math.random().toString(36).slice(2),pid:e.pointerId,by:S.you,color:S.players.find(x=>x.id===S.you).color,size:rule==='brush'?36:size,pts:[p]};strokes.push(cur);buf=[p];paint()};
+  cur={id:Math.random().toString(36).slice(2),pid:e.pointerId,by:S.you,color:(S.mode==='pass'&&inkColor)||S.players.find(x=>x.id===S.you).color,size:rule==='brush'?36:size,pts:[p]};strokes.push(cur);buf=[p];paint()};
  c.onpointermove=e=>{if(erasing){if(e.buttons)rub(at(e));return}if(!cur||e.pointerId!==cur.pid)return;const p=at(e);cur.pts.push(p);buf.push(p);paint()};
  c.onpointerup=c.onpointercancel=e=>{if(cur&&e.pointerId===cur.pid){while(buf.length)flush();cur=null}};
 }
@@ -229,6 +231,7 @@ app.onclick=e=>{const b=e.target.closest('[data-a]');if(!b)return;const [a,v]=b.
  else if(a==='cplay'){cs=0;gallery=false;step_()}
  else if(a==='cnext'){cs++;step_()}
  else if(a==='gal'){gallery=!gallery;cs=Math.max(cs,0);clearTimeout(auto)}
+ else if(a==='ink'){inkColor=PAL[v];erasing=false}
  else if(a==='give')return tx({t:'give',id:v});
  else if(a==='d')return tx({t:'difficulty',value:v});
  else return tx({t:a});
