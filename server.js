@@ -31,18 +31,53 @@ function pick(level,used,seen){
  return p}
 function record(p,room,players){history.push({p,at:Date.now(),room,players});history=history.slice(-1000);fs.writeFile(FILE,JSON.stringify(history),()=>{})}
 /*E*/
+const PTS={vote:100,escape:150,guess:200},ITIME={easy:10,normal:9,hard:8};
+// word | three lookalike answers | missions that never name the word
+const WORDS=`Giraffe|Zebra,Horse,Camel|a very long neck;a small head with two tiny horns;four thin legs;patches all over the coat;a thin tail with a tuft;a tall tree with leaves at head height
+Elephant|Rhino,Hippo,Mammoth|a huge floppy ear;a long bendy nose;two curved tusks;thick round feet;a big heavy back;a splash of water in the air
+Penguin|Puffin,Duck,Seagull|a white belly;two stiff little wings;orange feet;a short pointed beak;a sheet of ice underneath;something tasty swimming nearby
+Octopus|Squid,Jellyfish,Crab|a big rounded head;two curling arms;rows of little suction cups;a pair of sleepy eyes;bubbles rising;seaweed on the sea floor
+Lighthouse|Windmill,Castle tower,Chimney|a tall narrow tower;stripes across it;a glass room on top;beams shining outward;rocks at the bottom;waves and a distant boat
+Bicycle|Motorbike,Scooter,Tricycle|one spoked wheel;the other wheel;the frame joining things;something to steer with;a place to sit;pedals and a chain
+Guitar|Violin,Banjo,Ukulele|a curvy hollow body;a long straight neck;several thin lines stretched along;a round hole;small pegs at one end;music floating away
+Castle|Palace,Church,Fortress|a jagged wall top;a tall tower with a pointed roof;a large arched door;a waving flag;water around the base;small narrow windows
+Pizza|Pie,Pancake,Cake|a wide circle;lines cutting it into pieces;a bumpy outer edge;round toppings;a stretchy drip from one piece;steam rising
+Airplane|Helicopter,Rocket,Bird|a long rounded body;one wide wing;a tail fin;a row of little windows;clouds around it;a trail behind it
+Volcano|Mountain,Iceberg,Pyramid|two steep slopes;an open top;liquid running down one side;thick smoke;rocks flying;tiny trees at the foot
+Snowman|Scarecrow,Robot,Ghost|a stack of round shapes;stick arms;a pointed nose;a warm scarf;a hat;falling flakes and the ground
+Cactus|Tree,Fork,Candle|a tall rounded trunk;an arm bending upward;many tiny spikes;a small flower on top;sand and a pebble;a blazing sun
+Camera|Phone,Radio,Binoculars|a box shape;a big round glass in front;a button on top;a strap;a burst of light;a printed picture coming out`.split('\n').map(l=>{const[w,d,m]=l.split('|');return{w,d:d.split(','),m:m.split(';')}});
+const TWIST=['Add it in a bold, exaggerated size: ','Show only its outline, sketched fast: ','Give it some texture or shading: ','Add it, plus one motion line: ','Draw it as if seen from the side: '];
+const mix=a=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=crypto.randomInt(i+1);[a[i],a[j]]=[a[j],a[i]]}return a};
+function setup(R){
+ let pool=WORDS.filter(x=>!R.usedWords.has(x.w));if(!pool.length){R.usedWords.clear();pool=WORDS}
+ const e=pool[crypto.randomInt(pool.length)];R.usedWords.add(e.w);
+ const imp=R.order[crypto.randomInt(R.order.length)],parts=mix(e.m);R.imp={id:imp,word:e.w,decoys:e.d,missions:{}};
+ R.order.filter(i=>i!==imp).forEach((id,i)=>R.imp.missions[id]=(crypto.randomInt(3)?'Draw ':mix(TWIST)[0])+parts[i%parts.length]);R.prompt=''}
+const secretFor=(R,p)=>R.mode!=='imposter'||!R.imp||!['intro','draw','accuse'].includes(R.phase)||!R.order.includes(p.id)?null:p.id===R.imp.id?{imposter:true}:{word:R.imp.word,mission:R.imp.missions[p.id]};
+const quiet=R=>R.mode==='imposter'&&['intro','draw'].includes(R.phase);
+const add=(R,id,n)=>{const p=R.players.find(x=>x.id===id);if(p)p.score=(p.score||0)+n};
+function accuse(R){R.phase='accuse';R.votes={};later(R,30,()=>judge(R));state(R)}
+function judge(R){
+ const n={};Object.values(R.votes).forEach(i=>n[i]=(n[i]||0)+1);const id=R.imp.id,mine=n[id]||0;
+ const caught=mine>0&&Object.keys(n).every(k=>k===id||n[k]<mine);
+ Object.entries(R.votes).forEach(([v,t])=>{if(t===id)add(R,v,PTS.vote)});
+ R.reveal={id,word:R.imp.word,caught,right:null,votes:n};
+ if(!caught){add(R,id,PTS.escape);return finish(R)}
+ R.phase='guess';R.options=mix([R.imp.word,...R.imp.decoys]);later(R,20,()=>finish(R));state(R)}
+function finish(R){clearTimeout(R.timer);R.phase='reveal';R.ends=0;state(R)}
 const rooms=new Map(),page=__dirname+'/index.html';
 const server=http.createServer((q,r)=>{r.writeHead(200,{'content-type':'text/html; charset=utf-8'});fs.createReadStream(page).pipe(r)});
 const send=(ws,m)=>ws&&ws.readyState===1&&ws.send(JSON.stringify(m));
 const all=(R,m,not)=>R.players.forEach(p=>p.ws!==not&&send(p.ws,m));
-function state(R){R.players.forEach(p=>send(p.ws,{t:'state',code:R.code,you:p.id,token:p.token,host:R.host,phase:R.phase,theme:R.theme,award:R.award,results:['results','final'].includes(R.phase)?R.results:null,difficulty:R.difficulty,prompt:R.prompt,order:R.order,turn:R.turn,left:Math.max(0,R.ends-Date.now()),
+function state(R){R.players.forEach(p=>send(p.ws,{t:'state',code:R.code,you:p.id,token:p.token,host:R.host,phase:R.phase,theme:R.theme,award:R.award,results:['results','final'].includes(R.phase)?R.results:null,difficulty:R.difficulty,prompt:R.prompt,mode:R.mode,secret:secretFor(R,p),reveal:['reveal','final'].includes(R.phase)?R.reveal:null,options:R.phase==='guess'&&p.id===R.imp.id?R.options:null,order:R.order,turn:R.turn,left:Math.max(0,R.ends-Date.now()),
 players:R.players.map(x=>({id:x.id,name:x.name,color:x.color,ready:x.ready,online:!!x.ws,av:x.av,score:x.score||0,voted:!!(R.votes&&R.votes[x.id])}))}))}
 const later=(R,s,fn)=>{clearTimeout(R.timer);R.ends=Date.now()+s*1000*SCALE;R.timer=setTimeout(fn,s*1000*SCALE)};
 function turn(R,i){
  while(i<R.order.length&&!R.players.find(p=>p.id===R.order[i]).ws)i++;
  R.turn=i;
- if(i>=R.order.length){R.phase='done';R.ends=0;return state(R)}
- R.phase='draw';R.started=Date.now();later(R,TIME[R.difficulty],()=>turn(R,i+1));state(R);
+ if(i>=R.order.length){if(R.mode==='imposter')return accuse(R);R.phase='done';R.ends=0;return state(R)}
+ R.phase='draw';R.started=Date.now();later(R,(R.mode==='imposter'?ITIME:TIME)[R.difficulty],()=>turn(R,i+1));state(R);
 }
 function ballot(R,i){
  clearTimeout(R.timer);R.votes={};R.award=i;
@@ -52,11 +87,11 @@ function count(R){
  const n={};Object.values(R.votes).forEach(id=>n[id]=(n[id]||0)+1);
  const top=Math.max(0,...Object.values(n)),winners=top?Object.keys(n).filter(id=>n[id]===top):[];
  R.results.push({winners,votes:top,points:winners.length?3/winners.length:0});ballot(R,R.award+1)}
-const check=R=>{const v=R.players.filter(p=>p.ws&&R.order.includes(p.id));if(R.phase==='vote'&&v.length&&v.every(p=>R.votes[p.id]))count(R);else state(R)};
+const check=R=>{if(R.phase==='accuse'){const v=R.players.filter(p=>p.ws&&R.order.includes(p.id));if(v.length&&v.every(p=>R.votes[p.id]))return judge(R)}const v=R.players.filter(p=>p.ws&&R.order.includes(p.id));if(R.phase==='vote'&&v.length&&v.every(p=>R.votes[p.id]))count(R);else state(R)};
 function start(R){
  R.order=R.players.filter(p=>p.ws).map(p=>p.id);
  for(let i=R.order.length-1;i>0;i--){const j=crypto.randomInt(i+1);[R.order[i],R.order[j]]=[R.order[j],R.order[i]]}
- R.prompt=pick(R.difficulty,[...R.used],R.players.flatMap(p=>p.seen||[]));R.used.add(R.prompt);record(R.prompt,R.code,R.players.map(p=>p.name));
+ if(R.mode==='imposter')setup(R);else{ R.prompt=pick(R.difficulty,[...R.used],R.players.flatMap(p=>p.seen||[]));R.used.add(R.prompt);record(R.prompt,R.code,R.players.map(p=>p.name));}
  R.strokes=[];R.turn=0;R.phase='intro';all(R,{t:'canvas',strokes:[]});later(R,4,()=>turn(R,0));state(R);
 }
 new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
@@ -73,7 +108,7 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
    if(!name)return err('Enter a nickname.');
    if(!COLORS.includes(m.color))return err('Pick a color.');
    if(m.t==='create'){let code;do{code=Array.from({length:5},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[crypto.randomInt(32)]).join('')}while(rooms.has(code));
-    r={code,players:[],host:null,phase:'lobby',difficulty:TIME[m.difficulty]?m.difficulty:'normal',order:[],turn:0,strokes:[],used:new Set(),theme:0,rid:crypto.randomUUID(),chat:[],mid:0,ends:0,seen:Date.now()};rooms.set(code,r)}
+    r={code,players:[],host:null,phase:'lobby',difficulty:TIME[m.difficulty]?m.difficulty:'normal',order:[],turn:0,strokes:[],used:new Set(),usedWords:new Set(),mode:'classic',theme:0,rid:crypto.randomUUID(),chat:[],mid:0,ends:0,seen:Date.now()};rooms.set(code,r)}
    if(!r)return err('No room with that code. Check it and try again.');
    if(r.phase!=='lobby')return err('That game already started. Join when it returns to the lobby.');
    if(r.players.length>=7)return err('That room is full (7/7).');
@@ -91,7 +126,7 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
    const body=b({alg:'HS256',typ:'JWT'})+'.'+b({iss:key.trim(),sub:P.id,name:P.name,nbf:now-30,exp:now+600,video:{room:'ptd-'+R.rid,roomJoin:true,canPublish:true,canSubscribe:true,canPublishData:false,canPublishSources:['microphone']}});
    return send(ws,{t:'voice',url:url.trim(),token:body+'.'+crypto.createHmac('sha256',secret.trim()).update(body).digest('base64url')})}
   if(m.t==='say'){
-   const now=Date.now();P.said=P.said.filter(t=>now-t<5000);if(P.said.length>=5)return err('Slow down a little.');
+   if(quiet(R))return err('Chat is closed while drawing in Imposter Mode.');const now=Date.now();P.said=P.said.filter(t=>now-t<5000);if(P.said.length>=5)return err('Slow down a little.');
    const k=Number.isInteger(m.sticker)&&m.sticker>=0&&m.sticker<12?m.sticker:null,text=k===null?String(m.text||'').trim().slice(0,200):'';
    if(k===null&&!text)return;P.said.push(now);const c={id:++R.mid,by:P.id,name:P.name,color:P.color,av:P.av,text,sticker:k,at:now};
    R.chat.push(c);R.chat=R.chat.slice(-60);return all(R,{t:'msg',c})}
@@ -99,10 +134,15 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
   const host=P.id===R.host,mine=R.phase==='draw'&&R.order[R.turn]===P.id;
   if(m.t==='ready'&&R.phase==='lobby'){P.ready=!P.ready;state(R)}
   else if(m.t==='theme'&&host&&R.phase==='lobby'&&Number.isInteger(m.v)&&m.v>=0&&m.v<6){R.theme=m.v;state(R)}
+  else if(m.t==='mode'&&host&&R.phase==='lobby'&&['classic','imposter'].includes(m.v)&&m.v!==R.mode){R.mode=m.v;R.players.forEach(p=>p.score=0);state(R)}
+  else if(m.t==='sus'&&R.phase==='accuse'&&R.order.includes(P.id)&&R.order.includes(m.id)&&m.id!==P.id&&!R.votes[P.id]){R.votes[P.id]=m.id;check(R)}
+  else if(m.t==='guess'&&R.phase==='guess'&&P.id===R.imp.id&&R.options.includes(m.v)){R.reveal.right=m.v===R.imp.word;if(R.reveal.right)add(R,P.id,PTS.guess);finish(R)}
+  else if(m.t==='final'&&host&&R.phase==='reveal'){R.phase='final';state(R)}
+  else if(m.t==='again'&&host&&R.phase==='reveal'){R.phase='lobby';R.players=R.players.filter(p=>p.ws||p.score);R.players.forEach(p=>p.ready=false);state(R)}
   else if(m.t==='difficulty'&&host&&R.phase==='lobby'&&TIME[m.value]){R.difficulty=m.value;state(R)}
   else if(m.t==='start'&&host&&R.phase==='lobby'){
    const on=R.players.filter(p=>p.ws);
-   if(on.length<2)return err('You need at least 2 players.');
+   if(on.length<(R.mode==='imposter'?3:2))return err('You need at least '+(R.mode==='imposter'?3:2)+' players.');
    if(on.some(p=>p.id!==R.host&&!p.ready))return err('Waiting for everyone to be ready.');
    start(R)}
   else if(m.t==='poll'&&host&&R.phase==='done'){R.results=[];ballot(R,0)}

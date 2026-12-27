@@ -35,7 +35,7 @@ input[type=range]{padding:0;border:0;background:none}
 #vbox{max-width:460px;margin:0 auto 10px;display:flex;flex-direction:column;gap:6px;text-align:center}
 #vwho{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}#vwho button{font-size:13px;padding:6px 10px;border-width:3px;border-color:var(--c)}#vwho .talk{background:#2ee6c5;outline:3px solid #fff}
 </style><script async src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.0/dist/livekit-client.umd.js"></script></head><body><main id="app"></main><div id="social" hidden><button data-k="chat">Chat <b id="unread"></b></button><button data-k="stick">Stickers</button></div>
-<div id="vbox" hidden><div class="row"><button data-k="vjoin" id="vjoin">Join voice</button><button data-k="mic" id="mic" hidden></button><button data-k="hear" id="hear" hidden>Tap to hear</button></div><div id="vwho"></div><label id="vvol" hidden>Voice volume <input type="range" id="vol" max="100" value="100" style="width:100%"></label><small id="vnote"></small></div>
+<div id="vbox" hidden><div class="row"><button data-k="vjoin" id="vjoin">Join voice</button><button data-k="mic" id="mic" hidden></button><button data-k="hear" id="hear" hidden>Tap to hear</button><button data-k="vre">Reconnect voice</button></div><div id="vwho"></div><label id="vvol" hidden>Voice volume <input type="range" id="vol" max="100" value="100" style="width:100%"></label><small id="vnote"></small></div>
 <div id="panel" hidden><div class="row"><b id="ptitle"></b><button data-k="close">Close</button></div><div id="log"></div><div id="compose" class="row"><input id="say" maxlength="200" placeholder="Message" aria-label="Message" enterkeyhint="send"><button data-k="send">Send</button></div><div id="picker"></div></div><div id="float"></div><div id="msg" hidden></div>
 <script>
 const COLORS=['#e5383b','#2f6fed','#22a35a','#f2b705','#8b4ad9','#f77f00','#ef5da8'],NAMES=['Red','Blue','Green','Yellow','Purple','Orange','Pink'];
@@ -67,28 +67,34 @@ document.addEventListener('click',e=>{const k=e.target.closest('[data-k]')?.data
  if(voiceKey(k))return;
  if(k==='chat'||k==='stick')openPanel(k);else if(k==='close')$('panel').hidden=true;else if(k==='send')say();else{tx({t:'say',sticker:+k.slice(1)});$('panel').hidden=true}});
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='say')say()});
-let vr=null,vstate='',locals=new Set(),talking=new Set(),vmsg='';
+let actx=null,closing=Promise.resolve(),micWas=null,blocked=false,vr=null,vstate='',locals=new Set(),talking=new Set(),vmsg='';
 function drawVoice(){if(!S)return;const on=vstate==='on'||vstate==='re';
- $('vjoin').textContent=vstate==='wait'?'Connecting…':on?'Leave voice':'Join voice';$('mic').hidden=$('vvol').hidden=!on;
+ $('vjoin').textContent=vstate==='wait'?'Connecting…':on?'Leave voice':'Join voice';$('vvol').hidden=!on;$('mic').hidden=!on||quiet();
  $('mic').textContent=vr&&vr.localParticipant.isMicrophoneEnabled?'Mute my mic':'Unmute my mic';$('hear').hidden=!on||vr.canPlaybackAudio;
- $('vnote').textContent=vstate==='re'?'Voice reconnecting…':vmsg||(on?'Tap a friend to silence them on your phone only.':'Voice uses your microphone so friends can hear you. Nothing is recorded.');
+ $('vnote').textContent=vstate==='re'?'Reconnecting…':quiet()&&on?'Voice is silenced while drawing in Imposter Mode.':vmsg||(on?'Connected. Tap a friend to silence them on your phone only.':'Voice uses your microphone so friends can hear you. Nothing is recorded.');
  $('vwho').innerHTML=on?S.players.map(p=>{const me=p.id===S.you,x=me?vr.localParticipant:vr.remoteParticipants.get(p.id);
   const st=!x?'not in voice':locals.has(p.id)?'silenced':!x.isMicrophoneEnabled?'muted':talking.has(p.id)?'speaking':'mic on';
   return `<button style="--c:${p.color}" class="${st==='speaking'?'talk':''}" ${me?'':`data-k="v:${p.id}"`}>${esc(p.name)}: ${st}</button>`}).join(''):''}
-const volume=()=>vr&&vr.remoteParticipants.forEach(x=>x.setVolume(locals.has(x.identity)?0:$('vol').value/100));
-function leaveVoice(){const r=vr;vr=null;vstate='';talking.clear();if(r)r.disconnect();document.querySelectorAll('.vaudio').forEach(a=>a.remove())}
-async function setMic(on){const r=vr;try{await r.localParticipant.setMicrophoneEnabled(on);vmsg=''}catch{vmsg='Microphone blocked. You can still listen. Allow it in your browser settings, then tap Unmute.'}drawVoice()}
+const volume=()=>vr&&vr.remoteParticipants.forEach(x=>x.setVolume(quiet()||locals.has(x.identity)?0:$('vol').value/100));
+function wake(){if(actx&&actx.state!=='running')actx.resume().catch(()=>{})}
+function leaveVoice(){const r=vr;vr=null;vstate='';micWas=null;talking.clear();if(r){r.removeAllListeners();closing=r.disconnect().catch(()=>{})}document.querySelectorAll('.vaudio').forEach(a=>a.remove())}
+function hush(){if(!vr||vstate!=='on')return;if(quiet()){if(micWas===null){micWas=vr.localParticipant.isMicrophoneEnabled;setMic(false)}}else if(micWas!==null){const w=micWas;micWas=null;if(w)setMic(true)}volume()}
+function rejoinVoice(){leaveVoice();joinVoice()}
+document.addEventListener('pointerdown',wake,true);
+document.addEventListener('visibilitychange',()=>{if(document.hidden||!vr)return;wake();if(vr.state==='disconnected'&&vstate==='on')rejoinVoice();else if(blocked&&vstate==='on'&&!quiet())setMic(true)});
+async function setMic(on){const r=vr;try{await r.localParticipant.setMicrophoneEnabled(on);vmsg='';if(on)blocked=false}catch(e){blocked=true;vmsg=e.name==='NotAllowedError'?'Microphone unavailable: permission is off. You can still listen. iPhone: Settings > Apps > Safari > Microphone, then return here.':'Microphone unavailable. Check headphones or close other apps using it, then tap Unmute.'}drawVoice()}
 function joinVoice(){const L=window.LivekitClient;if(!L)return toast('Voice is still loading. Try again in a moment.');
- vr=new L.Room({webAudioMix:true,audioCaptureDefaults:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});vstate='wait';vmsg='';vr.startAudio().catch(()=>{});
+ actx=actx&&actx.state!=='closed'?actx:new(window.AudioContext||window.webkitAudioContext)();wake();
+ vr=new L.Room({webAudioMix:{audioContext:actx},audioCaptureDefaults:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});vstate='wait';vmsg='';vr.startAudio().catch(()=>{});
  const E=L.RoomEvent,r=vr,up=()=>{if(vr===r){volume();drawVoice()}};
  [E.ParticipantConnected,E.ParticipantDisconnected,E.TrackMuted,E.TrackUnmuted,E.LocalTrackPublished,E.AudioPlaybackStatusChanged].forEach(n=>r.on(n,up));
  r.on(E.TrackSubscribed,t=>{const a=t.attach();a.className='vaudio';document.body.append(a);up()}).on(E.TrackUnsubscribed,t=>{t.detach().forEach(a=>a.remove());up()})
  .on(E.ActiveSpeakersChanged,a=>{talking=new Set(a.map(x=>x.identity));up()}).on(E.Reconnecting,()=>{vstate='re';up()}).on(E.Reconnected,()=>{vstate='on';up()})
  .on(E.Disconnected,()=>{if(vr!==r)return;leaveVoice();vmsg='Voice disconnected. Tap Join voice to retry.';drawVoice()});
  tx({t:'voice'});drawVoice()}
-async function voiceConnect(m){const r=vr;if(!r)return;if(m.off){leaveVoice();vmsg='Voice is not set up on the server yet.';return drawVoice()}
- try{await r.connect(m.url,m.token);if(vr!==r)return r.disconnect();vstate='on';drawVoice();await setMic(true);volume()}catch{if(vr!==r)return;leaveVoice();vmsg='Could not connect to voice. Tap Join voice to retry.';drawVoice()}}
-function voiceKey(k){if(k==='vjoin'){if(vr){leaveVoice();vmsg=''}else joinVoice()}else if(k==='mic')setMic(!vr.localParticipant.isMicrophoneEnabled);else if(k==='hear')vr.startAudio().then(drawVoice);
+async function voiceConnect(m){const r=vr;if(!r)return;await closing;if(vr!==r)return;if(m.off){leaveVoice();vmsg='Voice is not set up on the server yet.';return drawVoice()}
+ try{await r.connect(m.url,m.token);if(vr!==r)return r.disconnect();vstate='on';drawVoice();if(quiet())micWas=true;else await setMic(true);hush()}catch{if(vr!==r)return;leaveVoice();vmsg='Could not connect to voice. Tap Join voice to retry.';drawVoice()}}
+function voiceKey(k){if(k==='vjoin'){if(vr){leaveVoice();vmsg=''}else joinVoice()}else if(k==='mic')setMic(!vr.localParticipant.isMicrophoneEnabled);else if(k==='vre')rejoinVoice();else if(k==='hear')vr.startAudio().then(drawVoice);
  else if(k.startsWith('v:')){const i=k.slice(2);locals.has(i)?locals.delete(i):locals.add(i);volume()}else return false;drawVoice();return true}
 const tx=m=>ws.readyState===1&&ws.send(JSON.stringify(m));
 function beep(f,d=.08){if(muted||!ac)return;const o=ac.createOscillator(),g=ac.createGain();o.frequency.value=f;g.gain.setValueAtTime(.12,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+d)}
@@ -120,6 +126,8 @@ function paint(){const c=$('cv');if(!c)return;const g=c.getContext('2d');g.clear
  for(const s of strokes){const pts=done?(rp.ready?s.pts.filter(p=>rp.off[s.turn]+p[2]<=rp.t):[]):s.pts;if(!pts.length)continue;g.strokeStyle=s.color;g.lineWidth=s.size;g.beginPath();g.moveTo(pts[0][0],pts[0][1]);for(const p of pts)g.lineTo(p[0],p[1]);g.stroke()}}
 const btn=(label,act,cls='',extra='')=>`<button class="${cls}" data-a="${act}" ${extra}>${label}</button>`;
 const sound=()=>btn('Settings','v:settings');
+const quiet=()=>S&&S.mode==='imposter'&&['intro','draw'].includes(S.phase);
+const card=()=>`<div class="note big">${S.mode!=='imposter'?esc(S.prompt):!S.secret?'Imposter round':S.secret.imposter?'You are the IMPOSTER<br><small>No word. No mission. Blend in!</small>':esc(S.secret.word)+'<br><small>Your mission: '+esc(S.secret.mission)+'</small>'}</div>`;
 function render(){
  let h='';document.body.classList.toggle('calm',calm);
  if(view==='settings')h=`<h2>Settings</h2>${btn(muted?'Sound effects: off':'Sound effects: on','mute')}${btn(music?'Music: on':'Music: off','music')}${btn(calm?'Animations: off':'Animations: on','calm')}${btn('Done','close','go')}`;
@@ -137,11 +145,12 @@ function render(){
   const ordered=S.order.map(id=>S.players.find(p=>p.id===id));
   if(S.phase==='lobby')h=`<div class="note big">Room ${S.code}</div>${btn('Copy invite link','copy','on')}<p>${S.players.length}/7 players</p>${list(S.players)}
    <div class="three">${['Eyes','Mouth','Hat'].map((l,i)=>btn('Change '+l.toLowerCase(),'face:'+i,'th')).join('')}</div>
+   <p>Game mode</p><div class="row">${btn('Classic','mode:classic',S.mode==='classic'?'on':'',host?'':'disabled')}${btn('Imposter (3+)','mode:imposter',S.mode==='imposter'?'on':'',host?'':'disabled')}</div>
    <p>Room theme${host?'':' (host chooses)'}</p><div class="three">${THEMES.map((t,i)=>btn((S.theme===i?'✓ ':'')+t[0],'theme:'+i,'th',`style="background:${t[1]};color:#fff" ${host?'':'disabled'}`)).join('')}</div>
    <div class="row">${[['easy','Easy 10s'],['normal','Normal 8s'],['hard','Hard 6s']].map(([v,l])=>btn(l,'d:'+v,S.difficulty===v?'on':'',host?'':'disabled')).join('')}</div>
    ${host?btn('Start game','start','go',S.players.length<2?'disabled':''):btn(me.ready?'Not ready':'I’m ready','ready','go')}${sound()}`;
-  else if(S.phase==='intro')h=`<h2>Your challenge</h2><div class="note big">${esc(S.prompt)}</div><h2>${esc(ordered[0].name)} starts</h2>${list(ordered)}`;
-  else if(S.phase==='draw')h=`<div class="note big">${esc(S.prompt)}</div>
+  else if(S.phase==='intro')h=`<h2>Keep your screen private</h2>${card()}<h2>${esc(ordered[0].name)} starts</h2>${list(ordered)}`;
+  else if(S.phase==='draw')h=`${card()}
    <div class="row"><h2>${mine?'Your turn, draw!':esc(who.name)+' is drawing'}</h2><div id="time" class="big"></div></div>
    <canvas id="cv" width="1000" height="1000" style="--c:${who.color}"></canvas>
    ${mine?`<div class="row">${btn('Pen','pen',erasing?'':'on')}${btn('Erase mine','erase',erasing?'on':'')}<input type="range" min="4" max="36" value="${size}" id="size" aria-label="Pen size"></div>`
@@ -153,11 +162,14 @@ function render(){
   else if(S.phase==='vote'){const[t,q]=AWARDS[S.award];h=`<div class="note big">${t}</div><p class="big">${q}</p><div id="time" class="big"></div><canvas id="cv" width="1000" height="1000"></canvas>
    ${me.voted?'<h2>Vote locked in. Waiting for the others.</h2>':!S.order.includes(S.you)?'<h2>You can vote next round.</h2>':ordered.filter(p=>p.id!==S.you).map(p=>`<button class="p" style="--c:${p.color}" data-a="pick:${p.id}">${face(p.color,p.av)}${esc(p.name)}</button>`).join('')}
    <p class="big">${ordered.filter(p=>p.voted).length} of ${ordered.filter(p=>p.online).length} voted. Votes are secret.</p>`}
+  else if(S.phase==='accuse')h=`<h2>Who is the Imposter?</h2><div id="time" class="big"></div><canvas id="cv" width="1000" height="1000"></canvas>${me.voted?'<h2>Vote locked. Waiting…</h2>':ordered.filter(p=>p.id!==S.you).map(p=>`<button class="p" style="--c:${p.color}" data-a="sus:${p.id}">${face(p.color,p.av)}${esc(p.name)}</button>`).join('')}`;
+  else if(S.phase==='guess')h=`<h2>The Imposter was caught!</h2><div id="time" class="big"></div><canvas id="cv" width="1000" height="1000"></canvas>${S.options?'<p class="big">Guess the word. One try.</p>'+S.options.map(o=>btn(o,'guess:'+o)).join(''):'<p class="big">They get one guess…</p>'}`;
+  else if(S.phase==='reveal'){const r=S.reveal,w=S.players.find(p=>p.id===r.id)||{name:'?',color:'#fff',av:'000'};h=`<div class="note big">${face(w.color,w.av)}<br>${esc(w.name)} was the Imposter</div><h2>The word: ${esc(r.word)}</h2><p class="big">${r.caught?(r.right?'Caught, but guessed the word! +200':'Caught, and missed the word.'):'They escaped! +150'}</p>${board()}${host?btn('Next round','again','go')+btn('End session','final'):'<p class="big">Waiting for the host</p>'}`}
   else if(S.phase==='results')h=party()+`<h2>And the awards go to…</h2>${S.results.map((r,i)=>`<div class="note" style="animation-delay:${i*.25}s"><b>${AWARDS[i][0]}</b><br>${r.winners.length?r.winners.map(id=>esc((S.players.find(p=>p.id===id)||{name:'?'}).name)).join(' and ')+`: ${r.votes} vote${r.votes>1?'s':''}, +${pts(r.points)}${r.winners.length>1?' each':''}`:'No votes'}</div>`).join('')}
    <h2>Leaderboard</h2>${board()}${host?btn('Next round','again','go')+btn('End session','final'):'<p class="big">Waiting for the host</p>'}`;
   else h=party()+`<h1>${rank.filter(p=>p.score===rank[0].score).map(p=>esc(p.name)).join(' &amp; ')}<br>wins!</h1>${board()}${host?btn('Start a new session','reset','go'):'<p class="big">Waiting for the host</p>'}`;
  }
- app.innerHTML=h;paint();$('social').hidden=$('vbox').hidden=!S;if(S)drawVoice();else leaveVoice();if(!S)$('panel').hidden=true;document.body.style.backgroundColor=THEMES[S?S.theme:0][1];if(mine_())bind();
+ app.innerHTML=h;paint();$('social').hidden=$('vbox').hidden=!S;if(S){hush();drawVoice()}else leaveVoice();if(!S)$('panel').hidden=true;document.body.style.backgroundColor=THEMES[S?S.theme:0][1];if(mine_())bind();
 }
 const mine_=()=>S&&S.phase==='draw'&&S.order[S.turn]===S.you;
 function flush(){if(cur&&buf.length){tx({t:'draw',id:cur.id,size:cur.size,pts:buf.splice(0,100)})}}
@@ -183,6 +195,9 @@ app.onclick=e=>{const b=e.target.closest('[data-a]');if(!b)return;const [a,v]=b.
  else if(a==='toggle'){if(!rp.play&&rp.t>=rp.len)rp.t=0;rp.play=!rp.play}
  else if(a==='restart'){rp.t=0;rp.play=true}
  else if(a==='speed')rp.speed=Number(b.dataset.a.slice(6));
+ else if(a==='mode')return tx({t:'mode',v});
+ else if(a==='sus')return tx({t:'sus',id:v});
+ else if(a==='guess')return tx({t:'guess',v});
  else if(a==='theme')return tx({t:'theme',v:+v});
  else if(a==='face'){const d=(S.players.find(p=>p.id===S.you).av).split('');d[v]=(+d[v]+1)%6;av=d.join('');try{localStorage.ptdAv=av}catch{}return tx({t:'avatar',v:av})}
  else if(a==='d')return tx({t:'difficulty',value:v});
