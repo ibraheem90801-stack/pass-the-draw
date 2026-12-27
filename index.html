@@ -81,7 +81,7 @@ let actx=null,closing=Promise.resolve(),micWas=null,blocked=false,vr=null,vstate
 function drawVoice(){if(!S)return;const on=vstate==='on'||vstate==='re';
  $('vjoin').textContent=vstate==='wait'?'Connecting…':on?'Leave voice':'Join voice';$('vvol').hidden=!on;$('mic').hidden=!on||quiet();
  $('mic').textContent=vr&&vr.localParticipant.isMicrophoneEnabled?'Mute my mic':'Unmute my mic';$('hear').hidden=!on||vr.canPlaybackAudio;
- $('vnote').textContent=vstate==='re'?'Reconnecting…':quiet()&&on?'Voice is silenced while drawing in Imposter Mode.':vmsg||(on?'Connected. Tap a friend to silence them on your phone only.':'Voice uses your microphone so friends can hear you. Nothing is recorded.');
+ $('vnote').textContent=vstate==='re'?'Reconnecting…':quiet()&&on?'Voice is silenced until this round’s secrets are out.':vmsg||(on?'Connected. Tap a friend to silence them on your phone only.':'Voice uses your microphone so friends can hear you. Nothing is recorded.');
  $('vwho').innerHTML=on?S.players.map(p=>{const me=p.id===S.you,x=me?vr.localParticipant:vr.remoteParticipants.get(p.id);
   const st=!x?'not in voice':locals.has(p.id)?'silenced':!x.isMicrophoneEnabled?'muted':talking.has(p.id)?'speaking':'mic on';
   return `<button style="--c:${p.color}" class="${st==='speaking'?'talk':''}" ${me?'':`data-k="v:${p.id}"`}>${esc(p.name)}: ${st}</button>`}).join(''):''}
@@ -117,7 +117,7 @@ function connect(){
   if(m.t==='state'){const old=S;S=m;
    if(m.phase==='intro'&&(!old||old.phase!=='intro'))try{localStorage.ptdSeen=JSON.stringify([...seen(),m.prompt].slice(-60))}catch{}
    if(m.phase==='draw'&&m.order[m.turn]===m.you&&(!old||old.turn!==m.turn||old.phase!=='draw'))$('panel').hidden=true;ends=performance.now()+m.left;store.set({code:m.code,token:m.token});
-   if(!old||old.phase!==m.phase||old.turn!==m.turn){cur=null;buf=[];erasing=false;beep(m.phase==='done'?880:520,.25)}else if(m.players.length>old.players.length)beep(700);if(m.phase==='done'&&(!old||old.phase!=='done')){rp.ready=rp.play=false;tx({t:'rejoin',code:m.code,token:m.token})}render()}
+   if(!old||old.phase!==m.phase||old.turn!==m.turn){draft='';cs=-1;gallery=false;clearTimeout(auto);cur=null;buf=[];erasing=false;beep(m.phase==='done'?880:520,.25)}else if(m.players.length>old.players.length)beep(700);if(m.phase==='done'&&(!old||old.phase!=='done')){rp.ready=rp.play=false;tx({t:'rejoin',code:m.code,token:m.token})}render()}
   else if(m.t==='canvas'){strokes=m.strokes;if(S&&S.phase==='done'&&!rp.ready)prepare();paint()}
   else if(m.t==='draw'){const s=strokes.find(x=>x.id===m.s.id);s?s.pts.push(...m.s.pts):strokes.push(m.s);paint()}
   else if(m.t==='erase'){strokes=strokes.filter(s=>s.id!==m.id);paint()}
@@ -131,13 +131,20 @@ function connect(){
 function prepare(){const n=S.order.length;let at=0;rp.off=[];
  for(let i=0;i<n;i++){rp.off[i]=at;const ts=strokes.filter(s=>s.turn===i).flatMap(s=>s.pts.map(p=>p[2]||0));if(ts.length)at+=Math.max(...ts)+500}
  Object.assign(rp,{t:0,len:at,play:at>0,ready:true})}
-function paint(){const c=$('cv');if(!c)return;const g=c.getContext('2d');g.clearRect(0,0,1000,1000);g.lineCap=g.lineJoin='round';
+function ink(c,list){const g=c.getContext('2d');g.lineCap=g.lineJoin='round';for(const s of list){g.strokeStyle=s.color;g.lineWidth=s.size;g.beginPath();g.moveTo(s.pts[0][0],s.pts[0][1]);for(const p of s.pts)g.lineTo(p[0],p[1]);g.stroke()}}
+let cs=-1,gallery=false,draft='',auto=0;
+function chainView(host){const items=S.chain,pic=(c,i)=>`<div class="p" style="--c:${c.color}">${face(c.color,c.av)}<b>${esc(c.name)}</b></div>`+(c.type==='text'?`<div class="note big">${esc(c.text)}</div>`:`<canvas class="ch" data-i="${i}" width="1000" height="1000"></canvas>`);
+ const start=`<h2>It started as</h2><div class="note big">${esc(S.phrase)}</div>`,ch=S.changed,end=ch?`<h2>It ended as</h2><div class="note big">${esc(ch.final)}</div><h2>${ch.percent}% changed</h2>`:'';
+ return (gallery?start+items.map(pic).join('')+end:cs<0?'<h2>The chain is complete!</h2>':cs===0?start:cs<=items.length?`<h2>Step ${cs} of ${items.length}</h2>`+pic(items[cs-1],cs-1):party()+start+end)
+ +`<div class="row">${btn(cs<0?'▶ Replay':'↺ Replay','cplay','go')}${cs>=0&&!gallery?btn('Next','cnext'):''}${btn(gallery?'Hide gallery':'Gallery','gal')}</div>${host?btn('Back to lobby','again','go'):'<p class="big">Waiting for the host</p>'}`}
+const step_=()=>{clearTimeout(auto);if(S&&S.phase==='chain'&&cs>=0&&cs<=S.chain.length&&!gallery)auto=setTimeout(()=>{cs++;render();step_()},4500)};
+function paint(){document.querySelectorAll('.ch').forEach(c=>ink(c,S.chain[c.dataset.i].strokes));if(S&&S.phase==='write'&&S.secret&&$('cv'))return ink($('cv'),S.secret.strokes);const c=$('cv');if(!c)return;const g=c.getContext('2d');g.clearRect(0,0,1000,1000);g.lineCap=g.lineJoin='round';
  const done=S&&S.phase==='done';
  for(const s of strokes){const pts=done?(rp.ready?s.pts.filter(p=>rp.off[s.turn]+p[2]<=rp.t):[]):s.pts;if(!pts.length)continue;g.strokeStyle=s.color;g.lineWidth=s.size;g.beginPath();g.moveTo(pts[0][0],pts[0][1]);for(const p of pts)g.lineTo(p[0],p[1]);g.stroke()}}
 const btn=(label,act,cls='',extra='')=>`<button class="${cls}" data-a="${act}" ${extra}>${label}</button>`;
 const sound=()=>btn('Settings','v:settings');
-const quiet=()=>S&&S.mode==='imposter'&&['intro','draw'].includes(S.phase);
-const card=()=>`<div class="note big">${S.mode!=='imposter'?esc(S.prompt):!S.secret?'Imposter round':S.secret.imposter?'You are the IMPOSTER<br><small>No word. No mission. Blend in!</small>':esc(S.secret.word)+'<br><small>Your mission: '+esc(S.secret.mission)+'</small>'}</div>`;
+const quiet=()=>S&&S.mode!=='classic'&&['intro','draw','write'].includes(S.phase);
+const card=()=>S.mode==='pass'?`<div class="note big">${S.phase==='intro'?'Draw & Pass<br><small>Draw or describe. You only see the step before yours.</small>':S.secret?'Draw this: '+esc(S.secret.text)+(S.secret.rule?'<br><small>'+(S.secret.rule==='line'?'Challenge: one single line!':'Challenge: giant brush only!')+'</small>':''):'Pass it on…'}</div>`:`<div class="note big">${S.mode!=='imposter'?esc(S.prompt):!S.secret?'Imposter round':S.secret.imposter?'You are the IMPOSTER<br><small>No word. No mission. Blend in!</small>':esc(S.secret.word)+'<br><small>Your mission: '+esc(S.secret.mission)+'</small>'}</div>`;
 function render(){
  let h='';document.body.classList.toggle('calm',calm);
  if(view==='settings')h=`<h2>Settings</h2>${btn(muted?'Sound effects: off':'Sound effects: on','mute')}${btn(music?'Music: on':'Music: off','music')}${btn(calm?'Animations: off':'Animations: on','calm')}${btn('Done','close','go')}`;
@@ -156,16 +163,16 @@ function render(){
   if(S.phase==='lobby')h=`<div class="note big">Room ${S.code}</div>${btn('Copy invite link','copy','on')}<p>${S.players.length}/7 players</p>${list(S.players)}
    ${editor(me.color,me.av)}
    ${host?S.players.filter(p=>p.id!==S.you&&p.online).map(p=>btn('Make '+esc(p.name)+' host','give:'+p.id,'th')).join(''):S.hostGone?btn('Host left: take over','claim'):''}
-   <p>Game mode</p><div class="row">${btn('Classic','mode:classic',S.mode==='classic'?'on':'',host?'':'disabled')}${btn('Imposter (3+)','mode:imposter',S.mode==='imposter'?'on':'',host?'':'disabled')}</div>
+   <p>Game mode</p><div class="row">${btn('Classic','mode:classic',S.mode==='classic'?'on':'',host?'':'disabled')}${btn('Imposter (3+)','mode:imposter',S.mode==='imposter'?'on':'',host?'':'disabled')}${btn('Draw & Pass (3+)','mode:pass',S.mode==='pass'?'on':'',host?'':'disabled')}</div>
    <p>Room theme${host?'':' (host chooses)'}</p><div class="three">${THEMES.map((t,i)=>btn((S.theme===i?'✓ ':'')+t[0],'theme:'+i,'th',`style="background:${t[1]};color:#fff" ${host?'':'disabled'}`)).join('')}</div>
-   <div class="row">${['easy','normal','hard'].map((v,i)=>btn(['Easy ','Normal ','Hard '][i]+(S.mode==='imposter'?[20,15,10]:[10,8,6])[i]+'s','d:'+v,S.difficulty===v?'on':'',host?'':'disabled')).join('')}</div>
+   <div class="row">${['easy','normal','hard'].map((v,i)=>btn(['Easy ','Normal ','Hard '][i]+(S.mode==='pass'?'':(S.mode==='imposter'?[20,15,10]:[10,8,6])[i]+'s'),'d:'+v,S.difficulty===v?'on':'',host?'':'disabled')).join('')}</div>
    ${host?btn('Start game','start','go',S.players.length<2?'disabled':''):btn(me.ready?'Not ready':'I’m ready','ready','go')}${sound()}`;
   else if(S.phase==='intro')h=`<h2>Keep your screen private</h2>${card()}<h2>${esc(ordered[0].name)} starts</h2><h2>${S.okd.length}/${ordered.filter(p=>p.online).length} Ready</h2>
    ${!S.order.includes(S.you)?'':S.okd.includes(S.you)?'<p class="big">Waiting for the others…</p>':btn('OK, I’m ready','ok','go')}${list(ordered)}`;
   else if(S.phase==='draw')h=`${card()}
    <div class="row"><h2>${mine?'Your turn, draw!':esc(who.name)+' is drawing'}</h2><div id="time" class="big"></div></div>
    <canvas id="cv" class="${mine?'draw':''}" width="1000" height="1000" style="--c:${who.color}"></canvas>
-   ${mine&&S.mode==='imposter'?btn('✓ Done','done','go'):''}${mine?`<div class="row">${btn('Pen','pen',erasing?'':'on')}${btn('Erase mine','erase',erasing?'on':'')}<input type="range" min="4" max="36" value="${size}" id="size" aria-label="Pen size"></div>`
+   ${mine&&S.mode!=='classic'?btn('✓ Done','done','go'):''}${mine?`<div class="row">${btn('Pen','pen',erasing?'':'on')}${btn('Erase mine','erase',erasing?'on':'')}<input type="range" min="4" max="36" value="${size}" id="size" aria-label="Pen size"></div>`
    :`<p class="big">${S.order[S.turn+1]===S.you?'You’re next. Get ready!':S.turn+1+' of '+S.order.length}</p>`}`;
   else if(S.phase==='done')h=`<div class="note big">${esc(S.prompt)}</div><h2 id="who"></h2><canvas id="cv" width="1000" height="1000"></canvas>
   <input type="range" id="seek" min="0" max="${rp.len}" value="${rp.t}" aria-label="Replay timeline">
@@ -174,6 +181,8 @@ function render(){
   else if(S.phase==='vote'){const[t,q]=AWARDS[S.award];h=`<div class="note big" style="background:${AWARDS[S.award][2]}">${S.award+1}/3 · ${t}</div><p class="big">${q}</p><div id="time" class="big"></div>
    ${me.voted?'<h2>Vote locked in. Waiting for the others.</h2>':!S.order.includes(S.you)?'<h2>You can vote next round.</h2>':ordered.filter(p=>p.id!==S.you).map(p=>`<button class="p" style="--c:${p.color}" data-a="pick:${p.id}">${face(p.color,p.av)}${esc(p.name)}</button>`).join('')}
    <p class="big">${ordered.filter(p=>p.voted).length} of ${ordered.filter(p=>p.online).length} players voted. Votes are secret.</p><canvas id="cv" width="1000" height="1000"></canvas>`}
+  else if(S.phase==='write')h=S.order[S.turn]===S.you?`<h2>What is this?</h2><div id="time" class="big"></div><input id="guess" maxlength="100" placeholder="Describe the drawing" value="${esc(draft)}">${btn('✓ Done','submit','go')}<canvas id="cv" width="1000" height="1000"></canvas>`:`<h2>${esc(who.name)} is describing a drawing…</h2><div id="time" class="big"></div><p class="big">${S.turn+1} of ${S.order.length}</p>`;
+  else if(S.phase==='chain')h=chainView(host);
   else if(S.phase==='accuse')h=`<h2>Who is the Imposter?</h2><div id="time" class="big"></div>${me.voted?'<h2>Vote locked. Waiting…</h2>':ordered.filter(p=>p.id!==S.you).map(p=>`<button class="p" style="--c:${p.color}" data-a="sus:${p.id}">${face(p.color,p.av)}${esc(p.name)}</button>`).join('')}<p class="big">${ordered.filter(p=>p.voted).length} of ${ordered.filter(p=>p.online).length} players voted.</p><canvas id="cv" width="1000" height="1000"></canvas>`;
   else if(S.phase==='guess'){const who=S.players.find(p=>p.id===S.reveal.id)||{},isImp=S.you===S.reveal.id;
    h=`<h2>${esc(who.name||'')} was the Imposter and got caught!</h2><div id="time" class="big"></div>${!isImp?'<p class="big">They get one guess…</p>':S.options&&S.options.length===4?'<p class="big">Guess the secret word. One try.</p>'+S.options.map(o=>btn(esc(o),'guess:'+o,'go')).join(''):'<p class="big">Loading choices…</p>'+btn('Retry','sync')}
@@ -190,8 +199,8 @@ function flush(){if(cur&&buf.length){tx({t:'draw',id:cur.id,size:cur.size,pts:bu
 function bind(){const c=$('cv');
  const at=e=>{const r=c.getBoundingClientRect();return[e.clientX-r.left-5,e.clientY-r.top-5].map((v,i)=>Math.max(0,Math.min(1000,Math.round(v*1000/((i?r.height:r.width)-10)))))};
  const rub=p=>{const s=[...strokes].reverse().find(s=>s.by===S.you&&s.pts.some(q=>Math.hypot(q[0]-p[0],q[1]-p[1])<30));if(s){strokes=strokes.filter(x=>x!==s);tx({t:'erase',id:s.id});paint()}};
- c.onpointerdown=e=>{e.preventDefault();if(cur)return;c.setPointerCapture(e.pointerId);const p=at(e);if(erasing)return rub(p);
-  cur={id:Math.random().toString(36).slice(2),pid:e.pointerId,by:S.you,color:S.players.find(x=>x.id===S.you).color,size,pts:[p]};strokes.push(cur);buf=[p];paint()};
+ c.onpointerdown=e=>{e.preventDefault();if(cur)return;c.setPointerCapture(e.pointerId);const p=at(e);if(erasing)return rub(p);const rule=S.mode==='pass'&&S.secret&&S.secret.rule;if(rule==='line'&&strokes.some(s=>s.by===S.you))return;
+  cur={id:Math.random().toString(36).slice(2),pid:e.pointerId,by:S.you,color:S.players.find(x=>x.id===S.you).color,size:rule==='brush'?36:size,pts:[p]};strokes.push(cur);buf=[p];paint()};
  c.onpointermove=e=>{if(erasing){if(e.buttons)rub(at(e));return}if(!cur||e.pointerId!==cur.pid)return;const p=at(e);cur.pts.push(p);buf.push(p);paint()};
  c.onpointerup=c.onpointercancel=e=>{if(cur&&e.pointerId===cur.pid){while(buf.length)flush();cur=null}};
 }
@@ -216,13 +225,17 @@ app.onclick=e=>{const b=e.target.closest('[data-a]');if(!b)return;const [a,v]=b.
  else if(a==='face'){const me=S&&S.players.find(p=>p.id===S.you),d=((me?me.av:av)+'00000').slice(0,5).split('').map(Number);
   if(v==='r')PARTS.forEach((x,i)=>d[i]=Math.random()*x.length|0);else d[v]=(d[v]+1)%PARTS[v].length;av=d.join('');try{localStorage.ptdAv=av}catch{}if(S)return tx({t:'avatar',v:av})}
  else if(a==='done'){while(buf.length)flush();cur=null;b.disabled=true;return tx({t:'done',turn:S.turn})}
+ else if(a==='submit'){if(!draft.trim())return toast('Write a description first.');return tx({t:'submit',turn:S.turn,text:draft})}
+ else if(a==='cplay'){cs=0;gallery=false;step_()}
+ else if(a==='cnext'){cs++;step_()}
+ else if(a==='gal'){gallery=!gallery;cs=Math.max(cs,0);clearTimeout(auto)}
  else if(a==='give')return tx({t:'give',id:v});
  else if(a==='d')return tx({t:'difficulty',value:v});
  else return tx({t:a});
  try{localStorage.ptdSet=JSON.stringify({muted,music,calm})}catch{}
  render()};
 document.addEventListener('input',e=>{if(e.target.id==='vol')volume()});
-app.oninput=e=>{const t=e.target;if(t.id==='name')name=t.value;if(t.id==='seek'){rp.t=+t.value;rp.play=false;paint()}if(t.id==='size')size=+t.value;if(t.id==='code'){code=t.value=t.value.toUpperCase();if(code.length===5)tx({t:'peek',code})}};
+app.oninput=e=>{const t=e.target;if(t.id==='guess'){draft=t.value;tx({t:'draft',turn:S.turn,text:draft})}if(t.id==='name')name=t.value;if(t.id==='seek'){rp.t=+t.value;rp.play=false;paint()}if(t.id==='size')size=+t.value;if(t.id==='code'){code=t.value=t.value.toUpperCase();if(code.length===5)tx({t:'peek',code})}};
 setInterval(flush,50);
 let last=0;
 function frame(now){const dt=Math.min(100,now-last);last=now;requestAnimationFrame(frame);

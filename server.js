@@ -54,8 +54,11 @@ function setup(R){
  const e=pool[crypto.randomInt(pool.length)];R.usedWords.add(e.w);
  const imp=R.order[crypto.randomInt(R.order.length)],parts=mix(e.m);R.imp={id:imp,word:e.w,decoys:e.d,missions:{}};
  R.order.filter(i=>i!==imp).forEach((id,i)=>R.imp.missions[id]=(crypto.randomInt(3)?'Draw ':mix(TWIST)[0])+parts[i%parts.length]);R.prompt=''}
-const secretFor=(R,p)=>R.mode!=='imposter'||!R.imp||!['intro','draw','accuse'].includes(R.phase)||!R.order.includes(p.id)?null:p.id===R.imp.id?{imposter:true}:{word:R.imp.word,mission:R.imp.missions[p.id]};
-const quiet=R=>R.mode==='imposter'&&['intro','draw'].includes(R.phase);
+const secretFor=(R,p)=>{
+ if(R.mode==='pass'){if(!['draw','write'].includes(R.phase)||R.order[R.turn]!==p.id)return null;const last=R.chain[R.chain.length-1];return R.phase==='draw'?{text:last?last.text:R.phrase,rule:R.rule}:{strokes:last.strokes}}
+ return imposterSecret(R,p)};
+const imposterSecret=(R,p)=>R.mode!=='imposter'||!R.imp||!['intro','draw','accuse'].includes(R.phase)||!R.order.includes(p.id)?null:p.id===R.imp.id?{imposter:true}:{word:R.imp.word,mission:R.imp.missions[p.id]};
+const quiet=R=>R.mode!=='classic'&&['intro','draw','write'].includes(R.phase);
 const add=(R,id,n)=>{const p=R.players.find(x=>x.id===id);if(p)p.score=(p.score||0)+n};
 function accuse(R){R.phase='accuse';R.votes={};later(R,30,()=>judge(R));state(R)}
 function judge(R){
@@ -68,14 +71,39 @@ function judge(R){
  R.options=choices(R.imp);R.ackd=false;R.phase='guess';later(R,30,()=>finish(R));state(R)}
 function choices(imp){const o=new Set([imp.word,...(imp.decoys||[])].filter(Boolean));for(const x of mix(WORDS)){if(o.size>=4)break;o.add(x.w)}return mix([...o].slice(0,4))}
 function finish(R){clearTimeout(R.timer);R.phase='reveal';R.ends=0;state(R)}
+// optional AI prompts, fetched ahead of time so a round never waits
+const AI={easy:[],normal:[],hard:[]},busy={};
+async function refill(l){const key=process.env.ANTHROPIC_API_KEY;if(!key||busy[l]||AI[l].length>3)return;busy[l]=true;
+ try{const r=await fetch((process.env.ANTHROPIC_BASE_URL||'https://api.anthropic.com')+'/v1/messages',{method:'POST',signal:AbortSignal.timeout(8000),headers:{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01'},
+   body:JSON.stringify({model:'claude-haiku-5-5',max_tokens:600,messages:[{role:'user',content:'Write 15 original, funny, drawable prompts for a party drawing game, '+l+' difficulty, family friendly, each under 12 words, one per line, no numbering. Vary the themes. Avoid ideas like: '+history.slice(-30).map(h=>h.p).join('; ')}]})});
+  if(!r.ok)throw Error('status '+r.status);
+  const text=(await r.json()).content.map(c=>c.text||'').join('\n');
+  for(const p of text.split('\n').map(x=>x.replace(/^[-*\d.) ]+/,'').trim()))if(p.length>7&&p.length<81&&!p.endsWith(':')&&![...history.slice(-300).map(h=>h.p),...AI[l]].some(q=>similar(p,q)))AI[l].push(p);
+ }catch(e){console.log('AI prompts unavailable:',e.message)}busy[l]=false}
+function fresh(R){const l=R.difficulty,q=AI[l],seen=[...R.used,...R.players.flatMap(p=>p.seen||[])];let p;
+ while(q.length&&!p){const x=q.shift();if(!seen.some(y=>similar(x,y)))p=x}
+ p=p||pick(l,[...R.used],seen);R.used.add(p);record(p,R.code,R.players.map(x=>x.name));refill(l);return p}
+function passTurn(R,i){
+ while(i<R.order.length&&!R.players.find(p=>p.id===R.order[i]).ws)i++;
+ R.turn=i;if(i>=R.order.length){clearTimeout(R.timer);R.phase='chain';R.ends=0;return state(R)}
+ const last=R.chain[R.chain.length-1],d=!last||last.type==='text';
+ R.phase=d?'draw':'write';R.strokes=[];R.draft='';R.started=Date.now();
+ R.rule=d&&R.difficulty==='hard'?['line','brush'][crypto.randomInt(2)]:null;
+ all(R,{t:'canvas',strokes:[]});later(R,d?20:15,()=>endStep(R));state(R)}
+function endStep(R){const p=R.players.find(x=>x.id===R.order[R.turn]),who={by:p.id,name:p.name,color:p.color,av:p.av};
+ if(R.phase==='draw'&&R.strokes.length)R.chain.push({...who,type:'draw',strokes:R.strokes});
+ if(R.phase==='write'&&R.draft)R.chain.push({...who,type:'text',text:R.draft});
+ passTurn(R,R.turn+1)}
+function changed(R){const t=R.chain.filter(c=>c.type==='text').pop();if(!t)return null;const a=words(R.phrase),b=words(t.text),n=[...a].filter(w=>b.has(w)).length;return{final:t.text,percent:Math.round(100*(1-n/(new Set([...a,...b]).size||1)))}}
 const rooms=new Map(),page=__dirname+'/index.html';
 const server=http.createServer((q,r)=>{r.writeHead(200,{'content-type':'text/html; charset=utf-8'});fs.createReadStream(page).pipe(r)});
 const send=(ws,m)=>ws&&ws.readyState===1&&ws.send(JSON.stringify(m));
 const all=(R,m,not)=>R.players.forEach(p=>p.ws!==not&&send(p.ws,m));
-function state(R,only){(only?[only]:R.players).forEach(p=>send(p.ws,{t:'state',code:R.code,you:p.id,token:p.token,host:R.host,phase:R.phase,theme:R.theme,award:R.award,results:['results','final'].includes(R.phase)?R.results:null,difficulty:R.difficulty,prompt:R.prompt,ackd:!!R.ackd,mode:R.mode,secret:secretFor(R,p),reveal:['reveal','final'].includes(R.phase)?R.reveal:R.phase==='guess'?{id:R.reveal.id,votes:R.reveal.votes}:null,okd:R.ok?[...R.ok]:[],hostGone:R.players.some(x=>x.id===R.host&&!x.ws&&Date.now()-x.left>=180000*SCALE),options:R.phase==='guess'&&p.id===R.imp.id?R.options:null,order:R.order,turn:R.turn,left:Math.max(0,R.ends-Date.now()),
+function state(R,only){(only?[only]:R.players).forEach(p=>send(p.ws,{t:'state',code:R.code,you:p.id,token:p.token,host:R.host,phase:R.phase,theme:R.theme,award:R.award,results:['results','final'].includes(R.phase)?R.results:null,difficulty:R.difficulty,prompt:R.prompt,chain:R.phase==='chain'?R.chain:null,phrase:R.phase==='chain'?R.phrase:null,changed:R.phase==='chain'?changed(R):null,ackd:!!R.ackd,mode:R.mode,secret:secretFor(R,p),reveal:['reveal','final'].includes(R.phase)?R.reveal:R.phase==='guess'?{id:R.reveal.id,votes:R.reveal.votes}:null,okd:R.ok?[...R.ok]:[],hostGone:R.players.some(x=>x.id===R.host&&!x.ws&&Date.now()-x.left>=180000*SCALE),options:R.phase==='guess'&&p.id===R.imp.id?R.options:null,order:R.order,turn:R.turn,left:Math.max(0,R.ends-Date.now()),
 players:R.players.map(x=>({id:x.id,name:x.name,color:x.color,ready:x.ready,online:!!x.ws,av:x.av,score:x.score||0,voted:!!(R.votes&&R.votes[x.id])}))}))}
 const later=(R,s,fn)=>{clearTimeout(R.timer);R.ends=Date.now()+s*1000*SCALE;R.timer=setTimeout(fn,s*1000*SCALE)};
 function turn(R,i){
+ if(R.mode==='pass')return passTurn(R,i);
  while(i<R.order.length&&!R.players.find(p=>p.id===R.order[i]).ws)i++;
  R.turn=i;
  if(i>=R.order.length){if(R.mode==='imposter')return accuse(R);R.phase='done';R.ends=0;return state(R)}
@@ -97,13 +125,13 @@ function gate(R){
 function start(R){
  R.order=R.players.filter(p=>p.ws).map(p=>p.id);
  for(let i=R.order.length-1;i>0;i--){const j=crypto.randomInt(i+1);[R.order[i],R.order[j]]=[R.order[j],R.order[i]]}
- if(R.mode==='imposter')setup(R);else{ R.prompt=pick(R.difficulty,[...R.used],R.players.flatMap(p=>p.seen||[]));R.used.add(R.prompt);record(R.prompt,R.code,R.players.map(p=>p.name));}
+ if(R.mode==='imposter')setup(R);else if(R.mode==='pass'){R.phrase=fresh(R);R.chain=[];R.prompt=''}else R.prompt=fresh(R);
  R.strokes=[];R.turn=0;R.phase='intro';all(R,{t:'canvas',strokes:[]});clearTimeout(R.timer);R.ok=new Set();R.ends=0;state(R);
 }
 new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
  let R,P;ws.alive=true;ws.on('pong',()=>ws.alive=true);
  const err=text=>send(ws,{t:'error',text});
- const attach=()=>{P.ws=ws;state(R);send(ws,{t:'canvas',strokes:R.strokes});send(ws,{t:'log',chat:R.chat})};
+ const attach=()=>{P.ws=ws;state(R);send(ws,{t:'canvas',strokes:R.mode==='pass'&&R.order[R.turn]!==P.id?[]:R.strokes});send(ws,{t:'log',chat:R.chat})};
  ws.on('message',raw=>{let m;try{m=JSON.parse(raw);handle(m)}catch{err('That request did not work.')}});
  function handle(m){
   if(m.t==='peek'){const r=rooms.get(m.code);return send(ws,{t:'taken',colors:r?r.players.map(p=>p.color):[]})}
@@ -120,7 +148,7 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
    if(r.players.length>=7)return err('That room is full (7/7).');
    if(r.players.some(p=>p.name.toLowerCase()===name.toLowerCase()))return err('That nickname is taken.');
    if(r.players.some(p=>p.color===m.color))return err('That color is taken. Pick another.');
-   R=r;P={id:crypto.randomUUID(),token:crypto.randomUUID(),name,color:m.color,ready:false,av:/^[0-9]{3,5}$/.test(m.av)?m.av:'000',said:[],seen:(Array.isArray(m.seen)?m.seen:[]).filter(x=>typeof x==='string').slice(-60).map(x=>x.slice(0,100))};
+   refill(r.difficulty);R=r;P={id:crypto.randomUUID(),token:crypto.randomUUID(),name,color:m.color,ready:false,av:/^[0-9]{3,5}$/.test(m.av)?m.av:'000',said:[],seen:(Array.isArray(m.seen)?m.seen:[]).filter(x=>typeof x==='string').slice(-60).map(x=>x.slice(0,100))};
    R.players.push(P);R.host=R.host||P.id;return attach();
   }
   if(m.t==='rejoin'){const r=rooms.get(m.code),p=r&&r.players.find(x=>x.token===m.token);if(!p)return send(ws,{t:'gone'});R=r;P=p;if(p.ws&&p.ws!==ws)p.ws.close();return attach()}
@@ -132,7 +160,7 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
    const body=b({alg:'HS256',typ:'JWT'})+'.'+b({iss:key.trim(),sub:P.id,name:P.name,nbf:now-30,exp:now+600,video:{room:'ptd-'+R.rid,roomJoin:true,canPublish:true,canSubscribe:true,canPublishData:false,canPublishSources:['microphone']}});
    return send(ws,{t:'voice',url:url.trim(),token:body+'.'+crypto.createHmac('sha256',secret.trim()).update(body).digest('base64url')})}
   if(m.t==='say'){
-   if(quiet(R))return err('Chat is closed while drawing in Imposter Mode.');const now=Date.now();P.said=P.said.filter(t=>now-t<5000);if(P.said.length>=5)return err('Slow down a little.');
+   if(quiet(R))return err('Chat is closed until this round’s secrets are out.');const now=Date.now();P.said=P.said.filter(t=>now-t<5000);if(P.said.length>=5)return err('Slow down a little.');
    const k=Number.isInteger(m.sticker)&&m.sticker>=0&&m.sticker<12?m.sticker:null,text=k===null?String(m.text||'').trim().slice(0,200):'';
    if(k===null&&!text)return;P.said.push(now);const c={id:++R.mid,by:P.id,name:P.name,color:P.color,av:P.av,text,sticker:k,at:now};
    R.chat.push(c);R.chat=R.chat.slice(-60);return all(R,{t:'msg',c})}
@@ -140,7 +168,7 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
   const host=P.id===R.host,mine=R.phase==='draw'&&R.order[R.turn]===P.id;
   if(m.t==='ready'&&R.phase==='lobby'){P.ready=!P.ready;state(R)}
   else if(m.t==='theme'&&host&&R.phase==='lobby'&&Number.isInteger(m.v)&&m.v>=0&&m.v<6){R.theme=m.v;state(R)}
-  else if(m.t==='mode'&&host&&R.phase==='lobby'&&['classic','imposter'].includes(m.v)&&m.v!==R.mode){R.mode=m.v;R.players.forEach(p=>p.score=0);state(R)}
+  else if(m.t==='mode'&&host&&R.phase==='lobby'&&['classic','imposter','pass'].includes(m.v)&&m.v!==R.mode){R.mode=m.v;R.players.forEach(p=>p.score=0);state(R)}
   else if(m.t==='sus'&&R.phase==='accuse'&&R.order.includes(P.id)&&R.order.includes(m.id)&&m.id!==P.id&&!R.votes[P.id]){R.votes[P.id]=m.id;check(R)}
   else if(m.t==='guess'&&R.phase==='guess'&&P.id===R.imp.id&&R.options.includes(m.v)){R.reveal.right=m.v===R.imp.word;if(R.reveal.right)add(R,P.id,PTS.guess);finish(R)}
   else if(m.t==='final'&&host&&R.phase==='reveal'){R.phase='final';state(R)}
@@ -149,12 +177,14 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
   else if(m.t==='give'&&host&&R.players.some(p=>p.id===m.id&&p.ws)){R.host=m.id;state(R)}
   else if(m.t==='claim'&&R.players.some(x=>x.id===R.host&&!x.ws&&Date.now()-x.left>=180000*SCALE)){R.host=P.id;state(R)}
   else if(m.t==='sync')state(R,P);
-  else if(m.t==='done'&&mine&&R.mode==='imposter'&&m.turn===R.turn)turn(R,R.turn+1);
+  else if(m.t==='done'&&mine&&R.mode!=='classic'&&m.turn===R.turn){if(R.mode==='pass')endStep(R);else turn(R,R.turn+1)}
+  else if((m.t==='draft'||m.t==='submit')&&R.phase==='write'&&R.order[R.turn]===P.id&&m.turn===R.turn){R.draft=String(m.text||'').trim().slice(0,100);if(m.t==='submit'&&R.draft)endStep(R)}
+  else if(m.t==='again'&&host&&R.phase==='chain'){R.phase='lobby';R.chain=[];R.players.forEach(p=>p.ready=false);state(R)}
   else if(m.t==='seen'&&R.phase==='guess'&&P.id===R.imp.id&&!R.ackd){R.ackd=true;later(R,20,()=>finish(R));state(R)}
   else if(m.t==='difficulty'&&host&&R.phase==='lobby'&&TIME[m.value]){R.difficulty=m.value;state(R)}
   else if(m.t==='start'&&host&&R.phase==='lobby'){
    const on=R.players.filter(p=>p.ws);
-   if(on.length<(R.mode==='imposter'?3:2))return err('You need at least '+(R.mode==='imposter'?3:2)+' players.');
+   if(on.length<(R.mode==='classic'?2:3))return err('You need at least '+(R.mode==='classic'?2:3)+' players.');
    if(on.some(p=>p.id!==R.host&&!p.ready))return err('Waiting for everyone to be ready.');
    start(R)}
   else if(m.t==='poll'&&host&&R.phase==='done'){R.results=[];ballot(R,0)}
@@ -166,11 +196,11 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
    if(!pts.length||typeof m.id!=='string')return;
    let s=R.strokes.find(x=>x.id===m.id);
    if(s&&s.by!==P.id)return;
-   if(!s){if(R.strokes.length>=1500)return;s={id:m.id.slice(0,40),by:P.id,turn:R.turn,color:P.color,size:Math.min(40,Math.max(3,+m.size||8)),pts:[]};R.strokes.push(s)}
+   if(!s){if(R.strokes.length>=1500||(R.mode==='pass'&&R.rule==='line'&&R.strokes.length))return;s={id:m.id.slice(0,40),by:P.id,turn:R.turn,color:P.color,size:Math.min(40,Math.max(3,+m.size||8)),pts:[]};R.strokes.push(s)}
    const t=Date.now()-R.started,add=pts.map(p=>[p[0],p[1],t]);
    if(s.pts.length+add.length>3000)return;
-   s.pts.push(...add);all(R,{t:'draw',s:{...s,pts:add}},ws)}
-  else if(m.t==='erase'&&mine){const i=R.strokes.findIndex(s=>s.id===m.id&&s.by===P.id&&s.turn===R.turn);if(i>=0){R.strokes.splice(i,1);all(R,{t:'erase',id:m.id})}}
+   s.pts.push(...add);R.mode!=='pass'&&all(R,{t:'draw',s:{...s,pts:add}},ws)}
+  else if(m.t==='erase'&&mine){const i=R.strokes.findIndex(s=>s.id===m.id&&s.by===P.id&&s.turn===R.turn);if(i>=0){R.strokes.splice(i,1);R.mode!=='pass'&&all(R,{t:'erase',id:m.id})}}
  }
  ws.on('close',()=>{if(!P||P.ws!==ws)return;P.ws=null;P.left=Date.now();
   const r=R;setTimeout(()=>gate(r),20100*SCALE);setTimeout(()=>state(r),180100*SCALE);
