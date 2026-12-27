@@ -31,7 +31,7 @@ function pick(level,used,seen){
  return p}
 function record(p,room,players){history.push({p,at:Date.now(),room,players});history=history.slice(-1000);fs.writeFile(FILE,JSON.stringify(history),()=>{})}
 /*E*/
-const PTS={vote:100,escape:150,guess:200},ITIME={easy:10,normal:9,hard:8};
+const PTS={vote:100,escape:150,guess:200},ITIME={easy:20,normal:15,hard:10};
 // word | three lookalike answers | missions that never name the word
 const WORDS=`Giraffe|Zebra,Horse,Camel|a very long neck;a small head with two tiny horns;four thin legs;patches all over the coat;a thin tail with a tuft;a tall tree with leaves at head height
 Elephant|Rhino,Hippo,Mammoth|a huge floppy ear;a long bendy nose;two curved tusks;thick round feet;a big heavy back;a splash of water in the air
@@ -70,7 +70,7 @@ const rooms=new Map(),page=__dirname+'/index.html';
 const server=http.createServer((q,r)=>{r.writeHead(200,{'content-type':'text/html; charset=utf-8'});fs.createReadStream(page).pipe(r)});
 const send=(ws,m)=>ws&&ws.readyState===1&&ws.send(JSON.stringify(m));
 const all=(R,m,not)=>R.players.forEach(p=>p.ws!==not&&send(p.ws,m));
-function state(R){R.players.forEach(p=>send(p.ws,{t:'state',code:R.code,you:p.id,token:p.token,host:R.host,phase:R.phase,theme:R.theme,award:R.award,results:['results','final'].includes(R.phase)?R.results:null,difficulty:R.difficulty,prompt:R.prompt,mode:R.mode,secret:secretFor(R,p),reveal:['reveal','final'].includes(R.phase)?R.reveal:null,options:R.phase==='guess'&&p.id===R.imp.id?R.options:null,order:R.order,turn:R.turn,left:Math.max(0,R.ends-Date.now()),
+function state(R){R.players.forEach(p=>send(p.ws,{t:'state',code:R.code,you:p.id,token:p.token,host:R.host,phase:R.phase,theme:R.theme,award:R.award,results:['results','final'].includes(R.phase)?R.results:null,difficulty:R.difficulty,prompt:R.prompt,mode:R.mode,secret:secretFor(R,p),reveal:['reveal','final'].includes(R.phase)?R.reveal:R.phase==='guess'?{id:R.reveal.id,votes:R.reveal.votes}:null,okd:R.ok?[...R.ok]:[],hostGone:R.players.some(x=>x.id===R.host&&!x.ws&&Date.now()-x.left>=180000*SCALE),options:R.phase==='guess'&&p.id===R.imp.id?R.options:null,order:R.order,turn:R.turn,left:Math.max(0,R.ends-Date.now()),
 players:R.players.map(x=>({id:x.id,name:x.name,color:x.color,ready:x.ready,online:!!x.ws,av:x.av,score:x.score||0,voted:!!(R.votes&&R.votes[x.id])}))}))}
 const later=(R,s,fn)=>{clearTimeout(R.timer);R.ends=Date.now()+s*1000*SCALE;R.timer=setTimeout(fn,s*1000*SCALE)};
 function turn(R,i){
@@ -88,11 +88,15 @@ function count(R){
  const top=Math.max(0,...Object.values(n)),winners=top?Object.keys(n).filter(id=>n[id]===top):[];
  R.results.push({winners,votes:top,points:winners.length?3/winners.length:0});ballot(R,R.award+1)}
 const check=R=>{if(R.phase==='accuse'){const v=R.players.filter(p=>p.ws&&R.order.includes(p.id));if(v.length&&v.every(p=>R.votes[p.id]))return judge(R)}const v=R.players.filter(p=>p.ws&&R.order.includes(p.id));if(R.phase==='vote'&&v.length&&v.every(p=>R.votes[p.id]))count(R);else state(R)};
+function gate(R){
+ if(R.phase!=='intro')return;
+ const need=R.players.filter(p=>R.order.includes(p.id)&&(p.ws||Date.now()-p.left<20000*SCALE));
+ if(need.length>=2&&need.every(p=>R.ok.has(p.id)))turn(R,0);else state(R)}
 function start(R){
  R.order=R.players.filter(p=>p.ws).map(p=>p.id);
  for(let i=R.order.length-1;i>0;i--){const j=crypto.randomInt(i+1);[R.order[i],R.order[j]]=[R.order[j],R.order[i]]}
  if(R.mode==='imposter')setup(R);else{ R.prompt=pick(R.difficulty,[...R.used],R.players.flatMap(p=>p.seen||[]));R.used.add(R.prompt);record(R.prompt,R.code,R.players.map(p=>p.name));}
- R.strokes=[];R.turn=0;R.phase='intro';all(R,{t:'canvas',strokes:[]});later(R,4,()=>turn(R,0));state(R);
+ R.strokes=[];R.turn=0;R.phase='intro';all(R,{t:'canvas',strokes:[]});clearTimeout(R.timer);R.ok=new Set();R.ends=0;state(R);
 }
 new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
  let R,P;ws.alive=true;ws.on('pong',()=>ws.alive=true);
@@ -114,7 +118,7 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
    if(r.players.length>=7)return err('That room is full (7/7).');
    if(r.players.some(p=>p.name.toLowerCase()===name.toLowerCase()))return err('That nickname is taken.');
    if(r.players.some(p=>p.color===m.color))return err('That color is taken. Pick another.');
-   R=r;P={id:crypto.randomUUID(),token:crypto.randomUUID(),name,color:m.color,ready:false,av:/^[0-5]{3}$/.test(m.av)?m.av:'000',said:[],seen:(Array.isArray(m.seen)?m.seen:[]).filter(x=>typeof x==='string').slice(-60).map(x=>x.slice(0,100))};
+   R=r;P={id:crypto.randomUUID(),token:crypto.randomUUID(),name,color:m.color,ready:false,av:/^[0-9]{3,5}$/.test(m.av)?m.av:'000',said:[],seen:(Array.isArray(m.seen)?m.seen:[]).filter(x=>typeof x==='string').slice(-60).map(x=>x.slice(0,100))};
    R.players.push(P);R.host=R.host||P.id;return attach();
   }
   if(m.t==='rejoin'){const r=rooms.get(m.code),p=r&&r.players.find(x=>x.token===m.token);if(!p)return send(ws,{t:'gone'});R=r;P=p;if(p.ws&&p.ws!==ws)p.ws.close();return attach()}
@@ -130,7 +134,7 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
    const k=Number.isInteger(m.sticker)&&m.sticker>=0&&m.sticker<12?m.sticker:null,text=k===null?String(m.text||'').trim().slice(0,200):'';
    if(k===null&&!text)return;P.said.push(now);const c={id:++R.mid,by:P.id,name:P.name,color:P.color,av:P.av,text,sticker:k,at:now};
    R.chat.push(c);R.chat=R.chat.slice(-60);return all(R,{t:'msg',c})}
-  if(m.t==='avatar'){if(/^[0-5]{3}$/.test(m.v)){P.av=m.v;state(R)}return}
+  if(m.t==='avatar'){if(/^[0-9]{3,5}$/.test(m.v)){P.av=m.v;state(R)}return}
   const host=P.id===R.host,mine=R.phase==='draw'&&R.order[R.turn]===P.id;
   if(m.t==='ready'&&R.phase==='lobby'){P.ready=!P.ready;state(R)}
   else if(m.t==='theme'&&host&&R.phase==='lobby'&&Number.isInteger(m.v)&&m.v>=0&&m.v<6){R.theme=m.v;state(R)}
@@ -138,7 +142,10 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
   else if(m.t==='sus'&&R.phase==='accuse'&&R.order.includes(P.id)&&R.order.includes(m.id)&&m.id!==P.id&&!R.votes[P.id]){R.votes[P.id]=m.id;check(R)}
   else if(m.t==='guess'&&R.phase==='guess'&&P.id===R.imp.id&&R.options.includes(m.v)){R.reveal.right=m.v===R.imp.word;if(R.reveal.right)add(R,P.id,PTS.guess);finish(R)}
   else if(m.t==='final'&&host&&R.phase==='reveal'){R.phase='final';state(R)}
-  else if(m.t==='again'&&host&&R.phase==='reveal'){R.phase='lobby';R.players=R.players.filter(p=>p.ws||p.score);R.players.forEach(p=>p.ready=false);state(R)}
+  else if(m.t==='again'&&host&&R.phase==='reveal'){R.phase='lobby';R.players=R.players.filter(p=>p.ws||p.score||p.id===R.host);R.players.forEach(p=>p.ready=false);state(R)}
+  else if(m.t==='ok'&&R.phase==='intro'&&R.order.includes(P.id)){R.ok.add(P.id);gate(R)}
+  else if(m.t==='give'&&host&&R.players.some(p=>p.id===m.id&&p.ws)){R.host=m.id;state(R)}
+  else if(m.t==='claim'&&R.players.some(x=>x.id===R.host&&!x.ws&&Date.now()-x.left>=180000*SCALE)){R.host=P.id;state(R)}
   else if(m.t==='difficulty'&&host&&R.phase==='lobby'&&TIME[m.value]){R.difficulty=m.value;state(R)}
   else if(m.t==='start'&&host&&R.phase==='lobby'){
    const on=R.players.filter(p=>p.ws);
@@ -148,7 +155,7 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
   else if(m.t==='poll'&&host&&R.phase==='done'){R.results=[];ballot(R,0)}
   else if(m.t==='pick'&&R.phase==='vote'&&m.award===R.award&&R.order.includes(P.id)&&R.order.includes(m.id)&&m.id!==P.id&&!R.votes[P.id]){R.votes[P.id]=m.id;check(R)}
   else if(m.t==='final'&&host&&R.phase==='results'){R.phase='final';state(R)}
-  else if((m.t==='again'&&R.phase==='results'||m.t==='reset'&&R.phase==='final')&&host){R.phase='lobby';if(m.t==='reset')R.players.forEach(p=>p.score=0);R.players=R.players.filter(p=>p.ws||p.score);R.players.forEach(p=>p.ready=false);state(R)}
+  else if((m.t==='again'&&R.phase==='results'||m.t==='reset'&&R.phase==='final')&&host){R.phase='lobby';if(m.t==='reset')R.players.forEach(p=>p.score=0);R.players=R.players.filter(p=>p.ws||p.score||p.id===R.host);R.players.forEach(p=>p.ready=false);state(R)}
   else if(m.t==='draw'&&mine&&Date.now()<R.ends){
    const pts=(m.pts||[]).slice(0,100).filter(p=>Array.isArray(p)&&p.length===2&&p.every(n=>Number.isFinite(n)&&n>=0&&n<=1000));
    if(!pts.length||typeof m.id!=='string')return;
@@ -160,8 +167,8 @@ new WebSocketServer({server,maxPayload:16384}).on('connection',ws=>{
    s.pts.push(...add);all(R,{t:'draw',s:{...s,pts:add}},ws)}
   else if(m.t==='erase'&&mine){const i=R.strokes.findIndex(s=>s.id===m.id&&s.by===P.id&&s.turn===R.turn);if(i>=0){R.strokes.splice(i,1);all(R,{t:'erase',id:m.id})}}
  }
- ws.on('close',()=>{if(!P||P.ws!==ws)return;P.ws=null;
-  if(R.host===P.id){const n=R.players.find(p=>p.ws);if(n)R.host=n.id}
+ ws.on('close',()=>{if(!P||P.ws!==ws)return;P.ws=null;P.left=Date.now();
+  const r=R;setTimeout(()=>gate(r),20100*SCALE);setTimeout(()=>state(r),180100*SCALE);
   check(R)});
 });
 setInterval(()=>rooms.forEach((R,c)=>{if(R.players.some(p=>p.ws)){R.seen=Date.now();R.players.forEach(p=>{const w=p.ws;if(!w)return;if(!w.alive)return w.terminate();w.alive=false;w.ping()})}else if(Date.now()-R.seen>6e5){clearTimeout(R.timer);rooms.delete(c)}}),10000);
