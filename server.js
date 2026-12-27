@@ -168,7 +168,7 @@ new WebSocketServer({server,maxPayload:65536}).on('connection',ws=>{
    if(r.players.length>=7)return err('That room is full (7/7).');
    if(r.players.some(p=>p.name.toLowerCase()===name.toLowerCase()))return err('That nickname is taken.');
    if(r.players.some(p=>p.color===m.color))return err('That color is taken. Pick another.');
-   refill(r.difficulty);R=r;P={id:crypto.randomUUID(),token:crypto.randomUUID(),name,color:m.color,ready:false,av:/^[0-9]{3,5}$/.test(m.av)?m.av:'000',said:[],seen:(Array.isArray(m.seen)?m.seen:[]).filter(x=>typeof x==='string').slice(-400).map(x=>x.slice(0,100))};
+   refill(r.difficulty);R=r;P={id:crypto.randomUUID(),token:crypto.randomUUID(),name,color:m.color,ready:false,av:/^[0-9]{1,16}$/.test(m.av)?m.av:'000',said:[],seen:(Array.isArray(m.seen)?m.seen:[]).filter(x=>typeof x==='string').slice(-400).map(x=>x.slice(0,100))};
    R.players.push(P);R.host=R.host||P.id;return attach();
   }
   if(m.t==='rejoin'){const r=rooms.get(m.code),p=r&&r.players.find(x=>x.token===m.token);if(!p)return send(ws,{t:'gone'});R=r;P=p;if(p.ws&&p.ws!==ws)p.ws.close();return attach()}
@@ -184,7 +184,7 @@ new WebSocketServer({server,maxPayload:65536}).on('connection',ws=>{
    const k=Number.isInteger(m.sticker)&&m.sticker>=0&&m.sticker<12?m.sticker:null,text=k===null?String(m.text||'').trim().slice(0,200):'';
    if(k===null&&!text)return;P.said.push(now);const c={id:++R.mid,by:P.id,name:P.name,color:P.color,av:P.av,text,sticker:k,at:now};
    R.chat.push(c);R.chat=R.chat.slice(-60);return all(R,{t:'msg',c})}
-  if(m.t==='avatar'){if(/^[0-9]{3,5}$/.test(m.v)){P.av=m.v;state(R)}return}
+  if(m.t==='avatar'){if(/^[0-9]{1,16}$/.test(m.v)){P.av=m.v;state(R)}return}
   const host=P.id===R.host,mine=R.phase==='draw'&&R.order[R.turn]===P.id;
   if(m.t==='ready'&&R.phase==='lobby'){P.ready=!P.ready;state(R)}
   else if(m.t==='theme'&&host&&R.phase==='lobby'&&Number.isInteger(m.v)&&m.v>=0&&m.v<6){R.theme=m.v;state(R)}
